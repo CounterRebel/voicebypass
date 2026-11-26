@@ -1,0 +1,113 @@
+# UT4 Voice Chat Replacement
+
+A replacement voice-chat path for Unreal Tournament 4. UT4 still loads the
+normal Vivox plugin interface, but the replacement SDK DLL routes voice through
+our own relay instead of the discontinued Vivox service.
+
+## Current status
+
+The project has reached a working local-test stage:
+
+- The replacement `vivoxsdk_x64.dll` builds and loads in the UT4 Vivox plugin
+  path.
+- The relay supports channel membership, voice routing, and participant
+  departure handling.
+- The relay client and server perform mutual authentication with a 256-bit
+  pre-shared key.
+- Relay traffic is encrypted and tamper-protected with AES-256-GCM.
+- Each direction uses separate keys and strictly increasing sequence numbers.
+  Replayed or out-of-order frames are rejected.
+- Audio capture, Opus encoding/decoding, playback, and relay integration have
+  been tested through the project test targets.
+- The security unit tests and socket integration tests pass.
+- Separate player and relay-host packages are available under
+  `session-state/files/`.
+
+This is still an experimental project. It has been tested locally, but it has
+not yet completed a broad public multiplayer test.
+
+## Repository layout
+
+- `stub_sdk/` - replacement Vivox-compatible DLL and SDK-facing behavior
+- `relay/` - authenticated and encrypted voice relay
+- `audio/` - capture, Opus codec, buffering, mixing, and playback code
+- `abi-tests/` - ABI and layout investigation tools
+- `session-state/files/gamer-client-package/` - player installation package
+- `session-state/files/master-server-package/` - relay-host installation package
+- `session-state/files/UT4-Voice-Client.zip` - packaged player files
+- `session-state/files/UT4-Voice-Master-Server.zip` - packaged relay-host files
+
+The detailed installation instructions are in the package `README.txt` files.
+
+## Security model
+
+The relay does not accept application traffic until the client and server have
+completed a challenge-response handshake using `VIVOX_RELAY_KEY`. After that,
+all relay frames use AES-256-GCM with direction-specific keys, authenticated
+metadata, sequence numbers, tamper detection, and replay rejection.
+
+The relay key is a shared secret for the test group. It is not a UT4 account
+password and must not be committed to source control, posted publicly, or sent
+through an unsecured channel. If the key is exposed, generate a new one and
+restart the relay and all clients.
+
+## Building
+
+Use an x64 Visual Studio developer command prompt on Windows.
+
+Build the main workspace:
+
+```powershell
+msbuild voicebypass.sln /p:Configuration=Release /p:Platform=x64
+```
+
+The relay and SDK test targets are also configured through CMake in
+`stub_sdk/CMakeLists.txt`. The security tests can be run with:
+
+```powershell
+ctest --test-dir stub_sdk/build-audio --output-on-failure
+```
+
+The exact CMake build directory may differ depending on the selected audio
+configuration. See `relay/README.txt` and `stub_sdk/README.txt` for individual
+build and test commands.
+
+## What still needs to be done
+
+1. **Master-server/admin review**
+   Timiimit or another administrator of the UT4 master-server infrastructure
+   needs to review the project and decide whether a relay can run on suitable
+   reachable infrastructure. The relay is a separate process; it does not
+   need to be embedded in the master-server web application.
+
+2. **Reachable relay host**
+   A host with a directly reachable TCP port is needed for testing outside a
+   local network. A normal Cloudflare-proxied website hostname cannot carry
+   this raw TCP relay connection. A direct IP or DNS-only hostname is needed.
+
+3. **Wider multiplayer testing**
+   Test several players at once, different network types, firewall setups,
+   reconnects, key failures, channel changes, device selection, push-to-talk,
+   and long-running sessions.
+
+4. **Packaging and support hardening**
+   Improve automatic configuration, diagnostics, recovery after relay failure,
+   key rotation procedures, and installation/rollback experience.
+
+5. **Production decisions**
+   Before public release, decide who operates the relay, how access is granted,
+   how abuse is handled, how updates are distributed, and whether the project
+   remains closed or opens selected components.
+
+## Contributing and access
+
+The source is currently closed while the implementation is being stabilized.
+People who want to help test or improve the system should contact the project
+author directly on Discord. Access can be provided to collaborators on a
+case-by-case basis.
+
+## Important note
+
+This project is independent work and is not an official Epic Games or Vivox
+release. It is intended to restore a practical voice-chat option for the UT4
+community while the original service is unavailable.
