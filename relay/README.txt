@@ -1,0 +1,119 @@
+Experimental relay routing core
+===============================
+
+routing.h contains an in-memory routing component, not a relay server. It
+keeps one case-sensitive channel per nonzero client ID and returns the other
+members of that channel as recipients. It enforces a 64-client limit, channel
+names of 1-64 ASCII letters, digits, underscores or hyphens, and payload
+lengths of 1-1200 bytes. These limits are provisional internal choices, not a
+Vivox or Opus specification.
+
+framing.h is a bounded stream-frame codec. Each frame has a 2-byte big-endian
+body length, a one-byte type, and a payload. Application payloads remain
+limited to 1200 bytes. The decoder permits the additional sequence, encrypted
+type, and authentication-tag bytes used by secure transport envelopes. It
+accepts fragmented or adjacent frames and remains failed after an invalid
+length, so the caller must close that connection.
+
+protocol.h handles three provisional frame types: 1 joins using the channel
+bytes, 2 leaves with an empty payload, and 3 sends 1-1192 opaque audio bytes.
+Join, leave and errors receive type 0x80 with two payload bytes: the original
+command and status (0 success, 1 invalid client, 2 invalid channel, 3 capacity,
+4 not joined, 5 invalid payload, 6 unknown command). Valid audio has no reply;
+it produces one type-0x81 delivery per other member, containing an 8-byte
+big-endian sender ID followed by the unchanged audio bytes. Type 0x82 contains
+exactly the 8-byte big-endian ID of a sender who left, changed channels, or
+disconnected; it is sent to the other members of their former channel after
+previously queued audio. A same-channel join or failed command sends no
+departure. This is a protocol change: old clients reject 0x82 and must be
+updated together with the server. The processor uses the caller-supplied ID,
+not any client-claimed identity. A transport must encode deliveries, handle
+write failures and deliver disconnect outcomes to release membership. A
+never-joined or already-left connection yields not_joined from disconnect.
+The application protocol is carried only after secure transport authentication succeeds.
+
+server.h and server.cpp provide an experimental Windows TCP server. The
+library overload taking only a port remains bound to IPv4 loopback
+(127.0.0.1); the three-argument overload accepts an explicit IPv4 bind address.
+It assigns connection IDs, processes frames and removes disconnected members.
+It permits at most FD_SETSIZE - 1 connections (63 with the default Windows
+setting), including idle or unjoined clients, and limits each pending output
+queue to 32768 bytes. Invalid frames and slow clients are disconnected.
+Before processing application frames, the server requires mutual challenge
+authentication with a 256-bit pre-shared key from VIVOX_RELAY_KEY. Traffic is
+then protected with direction-specific AES-256-GCM keys, monotonically
+increasing sequence numbers, tamper detection, and replay rejection. There is
+still no idle timeout or individual account identity: every holder of the
+shared key is trusted. Restrict the port with the host firewall. Server calls
+must be serialized.
+
+client.h provides an experimental nonblocking Windows frame transport. Call
+connect_loopback with a nonzero port for local testing, or connect with an
+explicit IPv4 host and port for a remote relay, then tick until state() is
+connected; success from connect/connect_loopback only starts the connection,
+it does not guarantee that it succeeded. Enqueue frames only after connecting,
+continue calling tick to send and receive, and pop received frames.
+The caller interprets protocol replies and must not treat enqueue as an
+acknowledgement. Both pending output and completed incoming frames are limited
+to 32768 encoded bytes. A full output queue rejects the new frame without
+closing; an input overflow or transport error closes the connection and
+reports an error. Close and transport errors discard all queued data and reset
+the decoder; invalid tick arguments leave the connection unchanged. Calls must
+be serialized. The transport performs PSK authentication and authenticated encryption. The
+caller still implements connection timeout, retry, protocol state, and audio
+processing. Link Ws2_32.lib and Bcrypt.lib when using this header.
+
+session.h builds an experimental protocol session on that transport. Join and
+leave are asynchronous: only their successful replies update channel(), and
+one membership command may be pending at a time. A failed channel change
+preserves the previous channel. Audio sending is blocked during membership
+changes; successful audio sends have no acknowledgement. next_event returns
+reply events (including asynchronous audio errors), audio events with a
+server-assigned sender ID and opaque bytes, or sender_departed events. Process
+events in order and release that sender's decoder on departure. Clear all
+decoders when the local session changes channel, leaves, loses membership, or
+disconnects. In-flight audio may still arrive while a join or leave is pending;
+deliveries carry no channel identifier. Drain events regularly: state changes
+happen when replies are consumed, and
+undrained input remains subject to the transport queue limit. Malformed or
+unexpected protocol frames close and reset the session with an error. On a
+transport failure or close, membership and pending state are discarded. The
+caller must serialize calls and handle timeouts, retries and all error events.
+Session traffic is authenticated and encrypted by Client; Session itself is
+not an audio codec. The separate audio\README.txt describes the codec path.
+
+Build from the workspace root in an x64 MSVC developer command prompt:
+
+  cl /nologo /W4 /WX /EHsc /std:c++17 relay\server.cpp /Fe:relay\relay_server.exe /Fo:relay\server.obj
+  set VIVOX_RELAY_KEY=<64 hexadecimal characters>
+  relay\relay_server.exe 52020
+
+For remote clients, bind to all IPv4 interfaces and keep the port restricted
+in Windows Firewall:
+
+  set VIVOX_RELAY_KEY=<the same 64-character key>
+  relay\relay_server.exe 52020 0.0.0.0
+
+The replacement DLL uses VIVOX_RELAY_HOST (default 127.0.0.1),
+VIVOX_RELAY_PORT (default 52020), and the required VIVOX_RELAY_KEY to select
+and authenticate the relay endpoint.
+
+The optional port defaults to 0, which asks Windows for an available port. The
+server prints its chosen port and runs until stopped with Ctrl+C. It refuses
+to start without a valid 256-bit key. The binary links Ws2_32 and Bcrypt
+through source pragmas.
+
+Run the isolated tests from an x64 MSVC developer command prompt:
+
+  cl /nologo /W4 /WX /EHsc /std:c++17 relay\routing_test.cpp /Fe:relay\routing_test.exe /Fo:relay\routing_test.obj
+  relay\routing_test.exe
+  cl /nologo /W4 /WX /EHsc /std:c++17 relay\framing_test.cpp /Fe:relay\framing_test.exe /Fo:relay\framing_test.obj
+  relay\framing_test.exe
+  cl /nologo /W4 /WX /EHsc /std:c++17 relay\protocol_test.cpp /Fe:relay\protocol_test.exe /Fo:relay\protocol_test.obj
+  relay\protocol_test.exe
+  cl /nologo /W4 /WX /EHsc /std:c++17 relay\secure_transport_test.cpp /Fe:relay\secure_transport_test.exe /Fo:relay\secure_transport_test.obj
+  relay\secure_transport_test.exe
+  cl /nologo /W4 /WX /EHsc /std:c++17 relay\secure_integration_test.cpp /Fe:relay\secure_integration_test.exe /Fo:relay\secure_integration_test.obj
+  relay\secure_integration_test.exe
+
+The stub_sdk CMake build also registers both security tests with CTest.

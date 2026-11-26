@@ -1,0 +1,289 @@
+// Authenticated, encrypted TCP relay. Calls to Server must be serialized.
+#pragma once
+
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include "protocol.h"
+#include "secure_transport.h"
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace voice_relay {
+
+class Server {
+public:
+	static constexpr std::size_t max_connections = FD_SETSIZE - 1;
+	static constexpr std::size_t max_pending_bytes = 32768;
+	Server() = default;
+	Server(const Server&) = delete;
+	Server& operator=(const Server&) = delete;
+	~Server() { close(); }
+
+	bool start(std::uint16_t port, std::string& error) {
+		return start("127.0.0.1", port, error);
+	}
+
+	bool start(std::uint16_t port, const secure::Key& key, std::string& error) {
+		return start("127.0.0.1", port, key, error);
+	}
+
+	bool start(const std::string& bindAddress, std::uint16_t port, std::string& error) {
+		secure::Key key{};
+		if (!secure::load_key_from_environment(key, error)) return false;
+		bool result = start(bindAddress, port, key, error);
+		SecureZeroMemory(key.data(), key.size());
+		return result;
+	}
+
+	bool start(const std::string& bindAddress, std::uint16_t port, const secure::Key& key, std::string& error) {
+		if (started_) { error = "server already started"; return false; }
+		if (bindAddress.empty()) { error = "bind address must not be empty"; return false; }
+		psk_ = key;
+		WSADATA data{};
+		int status = WSAStartup(MAKEWORD(2, 2), &data);
+		if (status != 0) { error = "WSAStartup failed: " + std::to_string(status); return false; }
+		started_ = true;
+		listener_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+		if (listener_ == INVALID_SOCKET) return start_error(error, "socket");
+		// Exclusive binding prevents a second process sharing the loopback port.
+		BOOL exclusive = TRUE;
+		if (setsockopt(listener_, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+			reinterpret_cast<const char*>(&exclusive), sizeof(exclusive)) == SOCKET_ERROR)
+			return start_error(error, "setsockopt");
+		sockaddr_in address{};
+		address.sin_family = AF_INET;
+		address.sin_port = htons(port);
+		if (InetPtonA(AF_INET, bindAddress.c_str(), &address.sin_addr) != 1)
+			return start_error(error, "invalid IPv4 bind address");
+		if (bind(listener_, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == SOCKET_ERROR)
+			return start_error(error, "bind");
+		if (listen(listener_, SOMAXCONN) == SOCKET_ERROR) return start_error(error, "listen");
+		u_long nonblocking = 1;
+		if (ioctlsocket(listener_, FIONBIO, &nonblocking) == SOCKET_ERROR) return start_error(error, "ioctlsocket");
+		int length = sizeof(address);
+		if (getsockname(listener_, reinterpret_cast<sockaddr*>(&address), &length) == SOCKET_ERROR)
+			return start_error(error, "getsockname");
+		port_ = ntohs(address.sin_port);
+		return true;
+	}
+
+	std::uint16_t port() const { return port_; }
+
+	bool tick(long timeout_ms, std::string& error) {
+		if (listener_ == INVALID_SOCKET || timeout_ms < 0) { error = "server is not started or timeout is negative"; return false; }
+		fd_set reads, writes;
+		FD_ZERO(&reads);
+		FD_ZERO(&writes);
+		FD_SET(listener_, &reads);
+		for (const auto& pair : clients_) {
+			FD_SET(pair.second.socket, &reads);
+			if (pair.second.sent < pair.second.pending.size()) FD_SET(pair.second.socket, &writes);
+		}
+		timeval timeout{timeout_ms / 1000, (timeout_ms % 1000) * 1000};
+		int selected = select(0, &reads, &writes, nullptr, &timeout);
+		if (selected == SOCKET_ERROR) { error = "select failed: " + std::to_string(WSAGetLastError()); return false; }
+		// Process only sockets included in the fd_sets; newly accepted peers wait for the next tick.
+		for (auto& pair : clients_) {
+			Client& client = pair.second;
+			if (client.closing) continue;
+			if (FD_ISSET(client.socket, &writes)) flush(client);
+			if (!client.closing && FD_ISSET(client.socket, &reads)) receive(pair.first, client);
+		}
+		// Notifications can fill another output queue; drain resulting closures before returning.
+		bool removed;
+		do {
+			removed = false;
+			for (auto it = clients_.begin(); it != clients_.end();) {
+				if (!it->second.closing) { ++it; continue; }
+				remove(it->first, it->second, true);
+				it = clients_.erase(it);
+				removed = true;
+			}
+		} while (removed);
+		if (FD_ISSET(listener_, &reads) && !accept_one(error)) return false;
+		return true;
+	}
+
+	void close() {
+		for (auto& pair : clients_) remove(pair.first, pair.second, false);
+		clients_.clear();
+		if (listener_ != INVALID_SOCKET) { close_socket(listener_); listener_ = INVALID_SOCKET; }
+		if (started_) {
+			if (WSACleanup() == SOCKET_ERROR) std::fprintf(stderr, "relay: WSACleanup failed: %d\n", WSAGetLastError());
+			started_ = false;
+		}
+		port_ = 0;
+		SecureZeroMemory(psk_.data(), psk_.size());
+	}
+
+private:
+	struct Client {
+		SOCKET socket = INVALID_SOCKET;
+		FrameDecoder decoder;
+		std::vector<std::uint8_t> pending;
+		std::size_t sent = 0;
+		bool closing = false;
+		bool authenticated = false;
+		int handshake_step = 0;
+		secure::Nonce client_nonce{};
+		secure::Nonce server_nonce{};
+		secure::Channel channel;
+	};
+
+	bool start_error(std::string& error, const char* operation) {
+		error = std::string(operation) + " failed: " + std::to_string(WSAGetLastError());
+		close();
+		return false;
+	}
+
+	static void close_socket(SOCKET socket_handle) {
+		if (closesocket(socket_handle) == SOCKET_ERROR)
+			std::fprintf(stderr, "relay: closesocket failed: %d\n", WSAGetLastError());
+	}
+
+	bool accept_one(std::string& error) {
+		SOCKET socket_handle = accept(listener_, nullptr, nullptr);
+		if (socket_handle == INVALID_SOCKET) {
+			int code = WSAGetLastError();
+			if (code == WSAEWOULDBLOCK) return true;
+			error = "accept failed: " + std::to_string(code);
+			return false;
+		}
+		if (clients_.size() >= max_connections || next_id_ == 0) {
+			std::fprintf(stderr, "relay: connection refused: capacity or ID exhaustion\n");
+			close_socket(socket_handle);
+			return true;
+		}
+		u_long nonblocking = 1;
+		if (ioctlsocket(socket_handle, FIONBIO, &nonblocking) == SOCKET_ERROR) {
+			std::fprintf(stderr, "relay: setting client nonblocking failed: %d\n", WSAGetLastError());
+			close_socket(socket_handle);
+			return true;
+		}
+		const ClientId id = next_id_++;
+		auto inserted = clients_.try_emplace(id);
+		inserted.first->second.socket = socket_handle;
+		return true;
+	}
+
+	void flush(Client& client) {
+		const std::size_t remaining = client.pending.size() - client.sent;
+		int count = send(client.socket, reinterpret_cast<const char*>(client.pending.data() + client.sent),
+			static_cast<int>(remaining), 0);
+		if (count > 0) {
+			client.sent += static_cast<std::size_t>(count);
+			if (client.sent == client.pending.size()) { client.pending.clear(); client.sent = 0; }
+		} else if (count == 0 || WSAGetLastError() != WSAEWOULDBLOCK) {
+			std::fprintf(stderr, "relay: client send failed or closed\n");
+			client.closing = true;
+		}
+	}
+
+	bool enqueue_wire(Client& client, const Frame& frame) {
+		std::vector<std::uint8_t> encoded;
+		if (!encode_wire_frame(frame, encoded)) return false;
+		const std::size_t remaining = client.pending.size() - client.sent;
+		if (encoded.size() > max_pending_bytes - remaining) return false;
+		if (client.sent) {
+			client.pending.erase(client.pending.begin(), client.pending.begin() + client.sent);
+			client.sent = 0;
+		}
+		client.pending.insert(client.pending.end(), encoded.begin(), encoded.end());
+		return true;
+	}
+
+	bool handle_wire_frame(ClientId id, Client& client, const Frame& wire, std::string& error) {
+		if (!client.authenticated) {
+			if (client.handshake_step == 0) {
+				if (!secure::parse_client_hello(wire, client.client_nonce)) { error = "invalid client hello"; return false; }
+				if (!secure::random_nonce(client.server_nonce, error)) return false;
+				Frame hello;
+				if (!secure::make_server_hello(psk_, client.client_nonce, client.server_nonce, hello, error) ||
+					!enqueue_wire(client, hello)) { if (error.empty()) error = "client output queue is full"; return false; }
+				client.handshake_step = 1;
+				return true;
+			}
+			if (client.handshake_step == 1) {
+				if (!secure::verify_client_auth(psk_, client.client_nonce, client.server_nonce, wire, error)) return false;
+				if (!client.channel.initialize(psk_, client.client_nonce, client.server_nonce, false, error)) return false;
+				Frame ready;
+				if (!secure::make_server_ready(psk_, client.client_nonce, client.server_nonce, ready, error) ||
+					!enqueue_wire(client, ready)) { if (error.empty()) error = "client output queue is full"; return false; }
+				client.authenticated = true;
+				client.handshake_step = 2;
+				return true;
+			}
+			error = "unexpected client authentication state";
+			return false;
+		}
+		Frame frame;
+		if (!client.channel.open(wire, frame, error)) return false;
+		deliver(processor_.process(id, frame));
+		return true;
+	}
+
+	void receive(ClientId id, Client& client) {
+		std::array<std::uint8_t, 4096> bytes{};
+		int count = recv(client.socket, reinterpret_cast<char*>(bytes.data()), static_cast<int>(bytes.size()), 0);
+		if (count == 0) { client.closing = true; return; }
+		if (count == SOCKET_ERROR) {
+			if (WSAGetLastError() != WSAEWOULDBLOCK) { std::fprintf(stderr, "relay: client receive failed\n"); client.closing = true; }
+			return;
+		}
+		for (int i = 0; i < count && !client.closing; ++i) {
+			Frame frame;
+			auto status = client.decoder.push(bytes[static_cast<std::size_t>(i)], frame);
+			if (status == FrameStatus::invalid_length) { std::fprintf(stderr, "relay: invalid frame length\n"); client.closing = true; break; }
+			if (status == FrameStatus::complete) {
+				std::string error;
+				if (!handle_wire_frame(id, client, frame, error)) {
+					std::fprintf(stderr, "relay: %s\n", error.c_str());
+					client.closing = true;
+				}
+			}
+		}
+	}
+
+	void deliver(const protocol::Outcome& outcome) {
+		for (const auto& delivery : outcome.deliveries) {
+			auto it = clients_.find(delivery.recipient);
+			if (it == clients_.end() || it->second.closing || !it->second.authenticated) continue;
+			Client& target = it->second;
+			Frame envelope;
+			std::string error;
+			if (!target.channel.seal(delivery.frame, envelope, error)) {
+				std::fprintf(stderr, "relay: outgoing encryption failed: %s\n", error.c_str());
+				target.closing = true;
+				continue;
+			}
+			if (!enqueue_wire(target, envelope)) {
+				std::fprintf(stderr, "relay: client output queue exceeded limit\n");
+				target.closing = true;
+			}
+		}
+	}
+
+	void remove(ClientId id, Client& client, bool notify) {
+		protocol::Outcome outcome = processor_.disconnect(id);
+		if (outcome.status != protocol::Status::ok && outcome.status != protocol::Status::not_joined)
+			std::fprintf(stderr, "relay: unexpected disconnect result\n");
+		if (notify) deliver(outcome);
+		close_socket(client.socket);
+	}
+
+	SOCKET listener_ = INVALID_SOCKET;
+	bool started_ = false;
+	std::uint16_t port_ = 0;
+	ClientId next_id_ = 1;
+	std::map<ClientId, Client> clients_;
+	protocol::Processor processor_;
+	secure::Key psk_{};
+};
+
+} // namespace voice_relay

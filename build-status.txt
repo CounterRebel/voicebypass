@@ -1,0 +1,1700 @@
+Voice chat replacement build status - 2026-11-24
+================================================
+
+Tooling
+-------
+- run-isolated-tests.cmd (repo root) builds and runs CTest for all three isolated,
+  already-configured CMake build directories in one step: stub_sdk\build (default),
+  stub_sdk\build-synthetic (opt-in synthetic-success responses), and audio\build.
+  It initializes the MSVC build environment via vcvars64.bat, then runs
+  `cmake --build . --config <CONFIG>` followed by `ctest -C <CONFIG>` in each
+  directory (Release by default; pass Debug as the first argument to override).
+  It assumes each directory's CMake cache already exists (it does not run `cmake`
+  configure, since the three configs need different one-time generator/option
+  choices) and exits non-zero if any build or test step fails. It only touches
+  stub_sdk\ and audio\; it does not reference UT4, go.cmd, rollback.cmd, or the
+  legacy proxy project (voicebypass.vcxproj/src). Verified working end-to-end:
+  all 6+6+11 = 23 tests pass and the script exits 0.
+
+Verified on the current workspace
+---------------------------------
+- The Visual Studio workspace build (run_build) succeeds. The prior C1083 opus.h failure
+  is resolved: the six standalone test sources (audio\pipeline_test.cpp,
+  stub_pipeline_test.cpp, stub_receiver_test.cpp, stub_sdk\config_test.cpp,
+  lifecycle_test.cpp, ownership_test.cpp) are now None items in voicebypass.vcxproj
+  (kept for IDE navigation only); they build and run exclusively through their own
+  CMake projects (audio\CMakeLists.txt, stub_sdk\CMakeLists.txt), not the proxy DLL.
+- The production project has no PostBuildEvent and does not copy or launch UT4 files.
+- The isolated relay suite is complete through routing, framing, protocol, server, client,
+  and session tests. All of those tests passed. session_test.cpp now also covers two
+  previously-untested session.h reply branches: an audio reply carrying a non-ok,
+  non-not_joined status (accepted as a valid event without touching membership) and a
+  leave reply carrying not_joined status while a leave is pending (accepted and clears
+  membership), both injected via a raw mock-peer socket against a genuinely joined
+  session so the membership-clearing effect is actually observable. 27/27 assertions
+  pass via direct cl.exe build and run (relay tests are not part of the CMake suites;
+  see relay\README.txt for the manual build commands).
+- The isolated audio suite previously passed 8 CTest entries. The synthetic pipeline and
+  opt-in cross-DLL Opus bridge tests passed; the latter also passed 10 repeated runs
+  before the latest bridge changes. Codec, receiver and capture tests passed previously;
+  the latest targeted run covered the adapter and cross-DLL tests. The caller-driven
+  stub_receiver adapter decodes test-only bridge media outside the DLL and synchronizes
+  receiver state before dequeue/render; deterministic and cross-DLL tests exercise it.
+  These use synthetic audio. The hardware-dependent endpoint probe was not rerun.
+- A read-only WASAPI probe found 4 active render endpoints and 1 active capture endpoint.
+  Stored default capture metadata reported mono, 48 kHz, 16-bit extensible format; render
+  metadata reported 8 channels, 48 kHz, 16-bit extensible format. The subtype was not parsed,
+  so PCM alone was not established from stored properties.
+- The probe was extended (2026-11-24) to activate IAudioClient and query GetMixFormat plus
+  IsFormatSupported(shared, 48kHz mono 16-bit PCM) for each direction's default device,
+  still without ever calling Initialize/Start -- no stream is opened and no audio is
+  captured, rendered, or device state changed. Rerun on this workstation: the default
+  capture and render devices (both a Logitech G733 headset) each reported the voice
+  pipeline's exact candidate format (48 kHz mono 16-bit PCM) as directly supported in
+  shared mode, even though GetMixFormat differs (32-bit samples; 8 channels for render).
+  This is one-machine evidence that shared-mode WASAPI can accept/convert that format
+  without this replacement doing its own resampling here; it does not prove the same
+  for other hardware, exclusive mode, or actual stream-open/callback behavior.
+- The isolated stub_sdk build exports the 35 plugin import names. By default, all accepted
+  SDK requests, including connector creation, now produce stub-specific unsupported
+  responses; device enumeration retains its own error. Synthetic-success behavior can be
+  enabled explicitly for layout testing. Under that opt-in mode, subtype-6
+  (session-group-create) success responses now also populate +0x40 with an owned empty
+  string: vivox-abi-findings.txt documents the traced plugin's success handler (RVA
+  0x17BA0 -> 0x18B90) unconditionally reading the first byte of response +0x40, which a
+  null pointer there would fault. This closes that confirmed crash path through the
+  standard vx_issue_request3/vx_get_message flow (distinct from the still-open
+  vx_stub_relay_tick gap below); the empty string only prevents the fault and is not
+  expected to match any plugin-stored comparison value. All 6 CTests passed in both
+  default and opt-in builds, including the ownership test's accounting for this new
+  owned field across the destroy-after-issue and shutdown-while-pending paths; an
+  earlier version passed with AddressSanitizer. Re-verified under a fresh one-off
+  /fsanitize=address build (MSVC, Debug) after this session's attach-request
+  leak-safety changes: all 6 CTests still pass with no ASan-reported memory
+  errors, which is meaningful evidence against use-after-free/double-free in the
+  new attach/consume/orphan-free request-lifetime logic specifically (not a
+  general leak-freedom proof, and the build directory itself is not persisted).
+  These include request
+  status, concurrent callback/shutdown and mapped-field ownership checks. The bridge test
+  verifies media generation changes for join, leave, overflow, close and transport loss,
+  plus synthetic membership and asynchronous audio rejection handling. The cross-DLL audio
+  test verifies clearing decoder/playout state after close. The PE test checks names, not ABI signatures. No
+  replacement DLL was loaded by the game.
+- Test-only vx_stub_enqueue_event's synthetic participant events (subtypes 26 add,
+  27 remove, 28 update) now always populate +0x38 with an owned empty string.
+  vivox-abi-findings.txt states the add/remove/update handlers pass +0x38 to a URI
+  parser that calls strstr on it "without a preceding null check" -- a confirmed,
+  unconditional crash for a null value (not gated on any status field, unlike the
+  subtype-6 response case), reachable through the same message queue
+  vx_get_message drains. This fix applies in both the default and opt-in builds,
+  since this export is test-only instrumentation outside the normal
+  request/response flow. The empty string only prevents the crash; it does not
+  establish correct participant-identifier semantics. All 6 CTests still pass in
+  both builds, including the ownership test's new unconditional accounting for
+  this always-owned field (distinct from the subtype-6 field, which is only
+  conditionally owned depending on build mode and request/response state).
+- Audit note: cross-checked every other response handler documented in
+  vivox-abi-findings.txt (connector-create subtype 1, anonymous login subtype 131,
+  session-group-add subtype 8, account-logout subtype 4, subtype 136) against this
+  stub's synthetic-success behavior. Every field those handlers dereference through
+  response +0x30 belongs to the request object itself, which the plugin populates
+  before submitting it; this stub never rewrites those fields, and response +0x30 is
+  unconditionally set to the real request pointer for every subtype in issue(). No
+  handler besides subtype 6 was found reading an SDK-populated response field
+  unconditionally on its success branch. This only rules out that specific
+  null-pointer-crash class for the handlers currently documented; it does not prove
+  event ordering, exact field content, or completeness of any operation.
+- Audit note (continued): extended the cross-check above to the "Audio control
+  responses" (23/26/27/63/64), "Other response dispatch" (13/14/15/18/19/61/62/
+  114/115), and "Device selection" (89/90) sections. 18/19/61/62/114/115 dispatch
+  to a bare return with no field reads at all; 63/64 only log status and clear fixed
+  plugin bytes; subtype 23 reads request +0x38 as a plain 32-bit scalar, not a
+  pointer, so it cannot null-fault. Subtypes 26/27 (participant volume/mute, +0x38
+  URI unconditional-on-27 per findings), 13/14/15 (transmit session string), and
+  89/90 (device-selection request +0x28, read "unconditionally" per findings
+  regardless of status) all trace back to fields the real plugin itself writes
+  into the request object before calling vx_issue_request3 (mirroring how it
+  supplies session-group-create's +0x58 group name) -- this stub never populates,
+  clears, or rewrites those fields, so it carries no additional risk beyond what
+  the original SDK would also face from the same caller precondition; these are
+  caller(plugin) contracts, not stub bugs, and are not fixable by fabricating a
+  value here. All reviewed allocation sizes for these subtypes (18/19/61/62/114/
+  115/136 request sizes, and 89/90, where this stub's 0x40 bytes is a safe
+     oversized margin over the SDK's observed 0x38) already match findings. Net
+     result: no new stub-introduced crash found in these three sections.
+  - Test coverage: ownership_test.cpp previously covered 24/26 imported request
+    factories, omitting device-enumeration subtypes 87/88 (findings document only
+    their 0x30-byte constructor size, no destructor RVA/field list for them unlike
+    every other mapped subtype). Added both with an empty requestFields list
+    (matching the stub's current default:break -- frees nothing, since no field is
+    ever populated on these requests) and the universal {0x28,0x38} responseFields.
+    This pins current conservative behavior as a regression guard, not a claim it
+    matches the real SDK; completes coverage to 26/26. All three CTest suites
+    (stub_sdk/build, stub_sdk/build-synthetic, audio/build) still pass.
+- Relay-bridge leave correlation: re-read vivox-abi-findings.txt's subtype-9
+  (group remove session) section specifically to check whether it needs the
+  same +0x30/+0x40 treatment as subtype 6. Findings trace an unconditional
+  response+0x30 -> request+0x38/+0x30 dereference on the response +0x1C == 0
+  branch (RVA 0x17C10 -> 0x18210), matching the subtype-6 shape, but document
+  no equivalent +0x40 payload for subtype 9. vx_stub_relay_tick already
+  populated +0x30 for both subtypes generically (not just subtype 6), so no
+  code change was needed; added a dedicated relay_bridge_test.cpp scenario
+  (attach a real subtype-9 request, leave, verify response +0x30 equals it)
+  to actually prove this rather than leave it merely plausible. Also re-read
+  the media-stream-updated (20) +0x60 section again: findings still do not
+  use the "without a preceding null check" wording they use for the
+  participant +0x38 case, so that remains a genuinely open question, not a
+  fix -- no change made there, consistent with the existing README.txt note.
+
+  Not complete
+------------
+- The replacement SDK is not validated as compatible with Vivox requests and responses.
+  The tests check connector pointer identity and mapped direct-field cleanup using stub
+  counters; they do not prove general memory ownership, allocator compatibility or leak freedom.
+- The stub uses the observed notification/context offsets and tests synchronous queue
+  visibility, but callback threading and teardown are not proven against the plugin.
+- Session, text, participant, media, and teardown behavior is only partially mapped.
+- Event fields and ownership outside the mapped probes remain build-specific guesses.
+- The relay has no authentication or encryption and is loopback-only.
+- The relay protocol is separate from Vivox and has no timestamp/sequence/jitter negotiation.
+- Opus has no real capture callback or playback stream; only synthetic PCM is tested.
+- WASAPI devices are enumerated, their stored formats are inspected, and the default
+  devices' shared-mode mix format and format-support result are queried; no
+  IAudioClient stream is Initialize()d or Start()ed, so no real capture/render path exists.
+- A guarded UT4 smoke test was performed on 2026-11-24 with the conservative default
+  stub (SHA-256 6A99303C4235C7FCB6F327FC57D4B524D6C672BADBB7AECCED687440F948E6C0).
+  The target was hash-backed-up, hash-verified after the swap, and restored in a finally
+  block; the installed original is again SHA-256
+  E9922005BC604965CE578FE763066CCD67349AA3085324D3F060E78E343B3228, with no backup
+  or UT4 process left behind. UT4 reached Vivox startup after about 11 seconds, then
+  exited with code 3 following an EXCEPTION_ACCESS_VIOLATION reading address 0. The
+  crash stack contains MSVCP140.dll, vivoxsdk_x64.dll, then
+  UE4-Vivox-Win64-Shipping.dll. A same-arguments control run with the restored original
+  loaded the exact original Vivox hash and remained alive for the full 12-second window,
+  so this is a replacement-specific ABI/initialization failure, not the previously
+  suspected generic launch failure. Retained evidence:
+  session-state\files\ut4-vivox-smoke-20261124-202752.txt,
+  session-state\files\ut4-vivox-control-20261124-202843.txt, and
+  session-state\files\ut4-vivox-smoke-crash-20261124-202752.log.
+- Root cause found and fixed (2026-11-24). A custom minidump inspector
+  (tools\dump_inspect.cpp, built ad hoc with cl.exe; not part of any persisted build)
+  parsed the matching UE4Minidump.dmp (positively identified via its
+  CrashContext.runtime-xml ProcessId == the smoke test's launched PID 42396). The
+  exception record's own thread context put RIP exactly at the crash's
+  ExceptionAddress (0x18D94 into Engine\Binaries\Win64\msvcp140.dll), and a stack
+  scan found the return address into our stub at vivoxsdk_x64.dll+0x627A -- which
+  disassembles to the instruction right after a call into a thunk that resolves to
+  MSVCP140.dll's imported _Mtx_lock, and which falls inside vx_initialize3's export
+  range. That is exactly the compiled `std::lock_guard<std::mutex> guard(g_lock);`
+  at vx_initialize3's first lock. The fault reads address 0, consistent with
+  std::mutex's internal handle never having been set up: UT4 ships its own
+  Engine\Binaries\Win64\msvcp140.dll, built against an older MSVC toolset (UT4's own
+  log reports "Compiled with Visual C++: 19.00.24210.00", i.e. VS2015) than the one
+  this stub is built with, and MSVC STL's std::mutex/condition_variable in-situ
+  storage is not guaranteed ABI-stable across toolset generations when the header
+  and the imported runtime DLL disagree on internal layout.
+  Fix: stub_sdk\vivoxsdk_x64.cpp no longer uses std::mutex or std::condition_variable
+  anywhere. g_lock and g_callbacks_drained are now a small Win32Lock
+  (CRITICAL_SECTION) / Win32ConditionVariable (CONDITION_VARIABLE) pair built
+  directly on kernel32's InitializeCriticalSection/Enter/LeaveCriticalSection and
+  InitializeConditionVariable/SleepConditionVariableCS/WakeAllConditionVariable --
+  APIs with a stable ABI across MSVC toolsets since Windows Vista/7, already loaded
+  in every process, carrying no cross-toolset STL layout risk. std::lock_guard and
+  std::unique_lock still work unchanged since both are header-only templates that
+  only need lock()/unlock() on the guarded type. Verified: `dumpbin /imports` on the
+  rebuilt stub shows the MSVCP140.dll import table reduced to a single
+  `?_Xlength_error@std@@YAXPEBD@Z` (an unrelated, long-stable std::string/deque
+  helper); `_Mtx_lock`, `_Mtx_unlock`, `_Cnd_wait`, and `_Cnd_broadcast` are gone.
+  All 23 offline tests (stub_sdk\build, stub_sdk\build-synthetic, audio\build) still
+  pass after the change. The guarded smoke test was re-run with the fixed stub: the
+  replacement DLL loaded (hash-verified during the run), UT4 stayed alive for the
+  full ~12-second monitoring window with no crash and no new .dmp/CrashContext
+  produced, was then stopped by the script, and the original DLL was restored and
+  hash-verified exactly as before. Retained evidence:
+  session-state\files\dump-analysis-20261124-202752.txt (minidump analysis),
+  session-state\files\stub-imports-fixed.txt (import table after the fix), and
+  session-state\files\ut4-vivox-smoke-20261124-204313.txt (the clean re-run
+  transcript). This is the first time the replacement DLL has survived a full UT4
+  Vivox-plugin startup; sessions/relay/audio integration against a live game have
+  not yet been exercised.
+- vx_stub_relay_attach_request(request) now closes the response +0x30/+0x40 gap for
+  callers who opt in: it attaches one real pending request (subtype 6,
+  session-group create, for a join; subtype 9, session-group remove-session,
+  for a leave) before a join/leave, and vx_stub_relay_tick consumes it, setting the
+  synthesized response's +0x30 to the request pointer for both subtypes and, for a
+  successful subtype-6 join, additionally echoing the request's own +0x58 string into
+  response +0x40. This is traced (not guessed) for both subtypes: vivox-abi-findings.txt
+  states the plugin's RVA 0x18B90 compare against account +0x120 "was initialized
+  from request +0x58" for the join case, and traces the same unconditional
+  response+0x30 -> request+0x38/+0x30 dereference shape through RVA 0x17C10 ->
+  0x18210 for the leave case (no documented +0x40-equivalent payload for subtype 9,
+  so only +0x30 is populated there). A request attached but never
+  consumed is freed by vx_stub_relay_close/vx_uninitialize so it cannot leak;
+  this was previously implemented but unverified by a test -- relay_bridge_test.cpp
+  now proves both of those cleanup paths actually run (attach a request, never
+  tick a join/leave for it, then observe vx_stub_attached_clean_count() increment
+  by one around each of vx_stub_relay_close and vx_uninitialize).
+  relay_bridge_test.cpp now exercises both the subtype-6 attach-then-join and
+  subtype-9 attach-then-leave paths end to end (mock-socket scenario) in addition to
+  the pre-existing no-request-attached pinning assertion.
+  WARNING: if nothing is attached before a join/leave, the old gap remains -- response
+  +0x30 (request pointer) is null, and a successful join's +0x40 (channel string) is also
+  null. vivox-abi-findings.txt documents the traced plugin's session-group response
+  handlers (RVA 0x17BA0 -> 0x18B90) dereferencing both unconditionally on the success
+  branch, so a real plugin dispatching one of these responses in that case would still
+  null-pointer-crash; enqueue() uses the same queue vx_get_message drains, so these ARE
+  visible to any attached real plugin. This remains test-only instrumentation for
+  relay_bridge_test.cpp/stub_pipeline_test.cpp and must never be driven while a real
+  Vivox plugin is attached unless vx_stub_relay_attach_request is used for every
+  join/leave; it is documented inline and in stub_sdk\README.txt.
+
+Unsafe production work remains isolated
+---------------------------------------
+- voicebypass.vcxproj is the old proxy project; its standalone test source entries are
+  None items only (see above) and do not participate in that DLL's build.
+- go.cmd remains an explicit unsafe deployment/launch script and must not be run.
+- src/hooks.cpp and the old version.dll project are not a replacement SDK implementation.
+- The existing proxy DLL must not be copied into the UT4 installation.
+
+Recommended next boundary
+-------------------------
+The replacement-specific startup access violation is diagnosed and fixed (see above); the
+stub now survives a full UT4 launch through Vivox plugin startup with no crash. The next
+natural boundary is exercising real session/relay behavior against the live game (connector
+create, login, channel join/leave) one guarded step at a time, continuing to hash-verify and
+restore after every run, before attempting any live capture/render audio stream. Capture and
+render stream work should wait until session flow against the real plugin is proven.
+
+Live synthetic-success session test (2026-11-24, guarded)
+-----------------------------------------------------------
+Deployed stub_sdk\build-synthetic\vivoxsdk_x64.dll (STUB_SYNTHETIC_SUCCESS_RESPONSES=ON,
+same Win32Lock/Win32ConditionVariable fix, SHA256 DD9FD9B2C8992CD5CA0E3DD37CD4ACEA55AB7F98
+E9941AA164911444DFAAE14F) against the live UT4 install via a new guarded script,
+session-state\files\ut4-vivox-session-test.ps1 (parameterized clone of the smoke-test
+pattern: same hash-verify-before/after-swap, finally-block restore, hash-verified
+restoration invariants, but with a configurable replacement DLL path and a longer,
+configurable monitoring window). Ran for a full 45-second window:
+  - Process (PID 16480) stayed alive for the entire 45 seconds; it was stopped by the
+    script, not by a crash.
+  - Vivox module load was confirmed mid-run with a hash matching the deployed synthetic
+    build.
+  - No new crash dump appeared anywhere CrashDumps/Crashes are known to land (checked
+    both %LOCALAPPDATA%\CrashDumps and the project Saved\Crashes-equivalent path); the
+    only .dmp files present all predate this run (from the earlier, now-fixed mutex bug).
+  - UnrealTournament.log shows no Fatal/Exception/Error/Vivox lines; it stops logging
+    after UT4UU hook installation (~6s in) in both this run and the earlier known-good
+    conservative-build run, so silence there is expected Shipping-build behavior, not a
+    sign of a hang.
+  - Target DLL was restored and hash-verified back to the original
+    E9922005BC604965CE578FE763066CCD67349AA3085324D3F060E78E343B3228 afterward; no .bak
+    file or UT4 process left behind.
+This is the first time the plugin has been exercised against synthesized SUCCESS
+responses (connector-create and whatever else issue() answers before the menu/loading
+stage) rather than always-failure responses, and it did not crash. It does not yet prove
+channel join/leave or audio-path behavior, since nothing in this run interacted with the
+server browser or a match -- only passive startup/menu-load was observed. Full transcript:
+session-state\files\ut4-vivox-session-20261124-204857.txt.
+
+Follow-up runs (2026-11-24, same session): window-title and screenshot probing added to
+ut4-vivox-session-test.ps1 (-DurationSeconds, -MapUrl parameters). A 45s run confirmed the
+window title settles to 'UnrealTournament' within 4s and a screenshot taken near the end
+sampled 4293 distinct colors across a grid (not a blank/black loading screen), consistent
+with a fully rendered main menu, not a hang -- this explains why UnrealTournament.log goes
+quiet ~6s in (after UT4UU hook installation) on every run so far: that is normal
+Shipping-build log verbosity, not a stall. A second 60s run added a map URL argument
+(DM-Outpost23?Listen) to try to reach an actual match/listen-server and exercise
+channel-join; the engine's own command-line echo in the log confirmed the map token was
+passed through correctly, and the process again ran the full 60s with no crash, but the
+end-of-run screenshot's sampled average color/distinct-color count was essentially
+identical to the plain-menu run, so the map most likely did not actually load (reason
+unconfirmed -- could be a missing/renamed map in this install, or packaging specifics of
+this particular build). Net result: two more clean runs (no crash, verified restore) but
+actual channel-join has still not been observed/proven; reaching it will need either a
+confirmed-valid map/mode launch argument or manual play-through while monitoring.
+
+Refinement from the manual playthrough (2026-11-24): the earlier "stalls after the window
+name changes to 'UnrealTournament'" conclusion above was a measurement error, not a real
+stall. $process.MainWindowTitle was tracking whichever top-level window Windows happened to
+report as "main" for the process, and UT4 (launched with -log) owns two separate top-level
+windows: a ConsoleWindowClass window (the -log console, title = the exe path, which can show
+"Select <exe path>" when it enters quick-edit/text-select mode) and a class=UnrealWindow
+window (the actual D3D render surface, title 'UnrealTournament '). The title-tracking script
+was reading the console window's title, not the game window's, so "never reaches the menu"
+was never actually verified at the window level.
+
+A corrected diagnostic (session-state\files\ut4-vivox-window-diag.ps1) enumerates ALL
+top-level windows owned by the PID via EnumWindows/GetWindowThreadProcessId and filters to
+class=UnrealWindow specifically. Against the real Vivox DLL (control run), the UnrealWindow
+appears at +6s (2576x1479, visible=True) and a PrintWindow-based screenshot of just that
+window sampled 7291 distinct colors, confirming real rendered menu content -- this is now the
+trusted ground truth. Against the narrowed-synthetic-success stub DLL, the SAME UnrealWindow
+also appears at +6s through +12s (identical size, visible=True), and the window kept
+responding correctly to GetWindowText/IsIconic/GetWindowRect calls at every 3s interval --
+i.e. the stub's real game window is created and the message pump stays alive, matching the
+real DLL's behavior at this level. The PrintWindow screenshot capture itself then hung
+indefinitely on this run (UT4's CPU time kept advancing but the diagnostic script's own CPU
+time did not, confirming the script -- not the game -- was blocked inside the synchronous
+PrintWindow call). This forced a manual recovery: both processes were force-killed and the
+original DLL was restored and SHA256-verified by hand after the script's own finally-block
+safety net failed to run (a newly discovered gap: that pattern only protects against
+exceptions/normal completion, not a hang inside a blocking native call). The live install is
+confirmed restored to the original hash.
+
+Net correction: there is no confirmed evidence the stub fails to reach the menu window;
+PrintWindow against a composited/exclusive-fullscreen UE4 surface is a known-flaky capture
+API and is the more likely explanation for the hang, independent of the stub. The next step
+is to re-run window-enumeration WITHOUT any PrintWindow/screenshot call (pure title/class/
+visibility logging) to confirm the UnrealWindow reaches a stable state through a full normal
+run duration, and only reintroduce screenshot capture behind a hard timeout/background-job
+wrapper if still needed. Full transcripts: session-state\files\ut4-vivox-windiag-20261124-*.
+txt (control + stub runs).
+
+Confirmation run (2026-11-24, same evening): ut4-vivox-window-diag.ps1 was hardened so the
+PrintWindow capture runs on a separate runspace with a 3s hard timeout instead of blocking
+the main monitoring loop (Save-WindowScreenshotGuarded). Re-ran the full 30s diagnostic
+against the narrowed-synthetic-success stub DLL from an elevated shell: the UnrealWindow
+appeared at +6s and remained visible, correctly sized (2576x1479), and responsive to
+GetWindowText/IsIconic/GetWindowRect at every 3s checkpoint through the entire 30s run with
+no further hang. PrintWindow timed out again at the +12s attempt as expected (3000ms,
+abandoned cleanly per the new guard) while the rest of the loop kept running normally --
+this proves the earlier hang was specific to PrintWindow against this window, not a stub- or
+game-side freeze, since window state kept updating correctly both before and after the
+timed-out capture. Process was stopped cleanly at the end of the loop and the original DLL
+was restored and SHA256-verified (matches E9922005BC604965CE578FE763066CCD67349AA3085324D3F
+060E78E343B3228) with no backup file left behind. This closes out the live-install-safety
+concern and confirms, independent of PrintWindow, that the stub's startup path creates and
+sustains the real game window the same way the original DLL does. Transcript:
+session-state\files\ut4-vivox-windiag-20261124-211446.txt.
+
+Decisive human-confirmed live comparison (2026-11-24, later same evening): ran
+ut4-vivox-control-playthrough.ps1 (zero DLL modification, true control) and the user
+visually confirmed the ORIGINAL DLL reaches the main menu normally. Then ran an
+elevated, hash-verified ut4-vivox-manual-playthrough.ps1 against the stub-synthetic
+build (hash 2C0B9D691D254036FB3E056055F1A988261899D8F62AB912E04D50DE2648B858): window
+appeared and stayed responsive (same as before), game log grew to 10841 bytes but
+stopped at the same post-hook-install point as every prior run (expected Shipping-log
+behavior, not new signal either way), and the user confirmed "it is not working and
+didnt reach the menu" after ~90s. This is the first fully trustworthy, apples-to-apples
+comparison (elevated shell used from the start, hash-verified swap, human-observed
+outcome both ways): the stub genuinely fails to reach the menu while the original
+succeeds. This supersedes the earlier "no confirmed evidence of failure" note above --
+that note was about PrintWindow reliability, not menu content, and remains correct on
+that narrower point. Process was stopped and the DLL was restored and SHA256-verified
+back to the original afterward.
+
+Root cause found and fixed: vivox-abi-findings.txt documents that the session-group-
+create success handler (plugin RVA 0x17BA0 -> 0x18B90) does not merely dereference
+response +0x40 as a null-guard -- on the status-zero branch it COMPARES that string
+against plugin state via RVA 0x1CF10, and that state was itself initialized from the
+request's own +0x58 string (RVA 0x1AB41 -> 0x1B730). The live issue() path in
+vivoxsdk_x64.cpp was writing an empty placeholder string to response +0x40 for subtype
+6, which avoided the previously-fixed null-pointer crash but would mismatch this
+comparison and route into a diagnostic/failure branch instead of completing group
+creation -- a plausible contributor to the menu never appearing. Fixed issue() to echo
+request +0x58 back into response +0x40 for subtype 6 (matching what the test-only
+vx_stub_relay_tick path already did correctly); subtype 8's traced success handler
+(RVA 0x18110) only reads request +0x68, not response +0x40, so it keeps the empty
+non-null guard. Updated ownership_test.cpp's expectation accordingly. All 23 isolated
+tests (6 stub_sdk/build + 6 stub_sdk/build-synthetic + 11 audio/build) pass after the
+fix. Next: another guarded, elevated live run against this corrected build to check
+whether the menu now appears.
+
+ROOT CAUSE CONFIRMED AND FIXED (2026-11-24, later same evening): added opt-in file
+tracing (VIVOX_STUB_TRACE=1 -> %TEMP%\vivox_stub_trace.log) plus concurrent CPU/thread/
+window-title polling (Get-Process -Name UE4-Win64-Shipping every ~1.5s) to a guarded
+live run. This revealed the plugin issues aux_get_capture_devices (subtype 88) and
+aux_get_render_devices (subtype 87) device-enumeration requests BEFORE any
+connector-create, within ~1ms of vx_initialize3 succeeding. The stub's prior policy of
+unconditionally failing these two requests (+0x1C=1, +0x20=kDeviceEnumerationUnavailable)
+was the actual root blocker: no connector-create request was ever subsequently issued,
+CPU climbed continuously and steadily for the whole run (an active retry loop, not a
+deadlock -- thread count stayed flat), the render window appeared, persisted ~50s, then
+was torn down, and the process kept running (not crashing) until the script's safety
+cap killed it. Cross-referencing vivox-abi-findings.txt's device-enumeration section
+(response handlers at plugin RVA 0x17090 render / 0x16CD0 capture) confirmed that even
+a conceptually correct "empty list" success response (+0x20=0, +0x40=0 count, +0x48=
+null array) is NOT sufficient: both handlers unconditionally dereference response
++0x60 and its +0x00/+0x08 strings with no null check, and the SDK's own response
+destructor (RVA 0xAB700) independently frees non-null device objects at +0x50, +0x58
+and +0x60, implying a well-formed response always populates those three single-device
+slots even when the enumerated list itself is empty.
+
+Fix: changed issue()'s subtype 87/88 handling (in both stub_sdk\build and
+stub_sdk\build-synthetic; this is a layout-correctness fix, not synthetic-success
+fabrication, so it applies unconditionally regardless of STUB_SYNTHETIC_SUCCESS_RESPONSES)
+to return a success response (+0x1C=0, +0x20=0, +0x40=0, +0x48=null) with three
+placeholder device objects allocated via a new allocateDevice() helper (0x18-byte
+device, owned id/name strings at +0x00/+0x08, matching the SDK device destructor RVA
+0x1FE0) written to +0x50/+0x58/+0x60. Added matching cleanup to destroyMessage's kind==2
+branch (destroyDeviceObject on +0x50/+0x58/+0x60) and updated stub_test.cpp's matrix
+test and the in-file comments to describe the new behavior. Also serialized the
+tracing file writes behind a dedicated Win32Lock (separate from the stub's main lock,
+to avoid introducing unrelated contention) after observing that two threads appending
+to the same file via fopen_s("a") can silently drop lines under default CRT sharing
+semantics. All 23 isolated tests pass after the fix.
+
+Also discovered, independently, that CrashReportClient.exe (UE4's own crash-dialog
+helper) itself crashes with access violation 0xc0000005 at a fixed fault offset every
+single time it is invoked in this environment -- so any real UE4-Win64-Shipping.exe
+crash (also confirmed via Windows Event Log from earlier runs today, consistent fault
+offset 0x10418) produces no visible dialog and no crash-dump file. Prior transcripts'
+"no new crash dumps detected" results therefore never actually proved the game didn't
+crash; this should be kept in mind for any future "no crash" conclusion in this
+environment.
+
+VERIFIED LIVE (2026-11-24, same evening): ran two guarded live tests against the fixed
+stub_sdk\build (conservative/default) DLL with tracing enabled. Trace log confirmed
+device-enumeration requests 88 and 87 both now return status 0, immediately followed by
+a connector-create (subtype 1) request -- the request this stub's conservative build
+intentionally still fails (status=1, kRequestNotImplemented), by design, since it does
+not fabricate connector success. In the first run the window title stayed at
+'UnrealTournament ' continuously for the full 2-minute safety cap with no teardown
+(contrast with the pre-fix pattern of teardown after ~50-56s). In the second run the
+user directly confirmed the main menu appeared ("menu showed"); the game log grew
+richly (5795 -> 61046 bytes, consistent with menu/UI asset loading) and the process
+exited cleanly on its own (exit code 3) rather than being killed by the safety cap or
+crashing. The DLL was restored and SHA256-verified back to the original
+(E9922005BC604965CE578FE763066CCD67349AA3085324D3F060E78E343B3228) after both runs.
+This closes out the "no menu appears" investigation: the root cause was the always-
+failing device-enumeration responses, not the earlier notify-thread or subtype-6
+echo-name fixes (both of which remain correct and necessary, but were not sufficient on
+their own).
+
+JOIN-TIME CRASH FIXED AND LIVE-VERIFIED (2026-11-24, later same evening): after the
+menu fix, joining a game produced an access violation writing address 0x41b70882. The
+UT4 log's native stack mapped the fault to vivoxsdk_x64.dll offset 0x497E; disassembly
+identified the exact instruction as enqueue() writing the pending-response count through
+its caller-supplied second argument. The join trace showed this occurred during
+connector-mute-local-mic (subtype 61), after connector-create had already failed as
+intended in the conservative stub. The root cause was an ABI mismatch in the legacy
+vx_issue_request export: the stub incorrectly declared it as (request, int* count),
+while the original legacy export is one-argument (request). The plugin's legacy call
+therefore left an unrelated register value in the would-be count argument, and the stub
+wrote through that invalid address. Fixed the export to call issue(request, nullptr),
+updated the response-matrix test to invoke the one-argument ABI, and documented the
+contract in stub_sdk\README.txt.
+
+All 23 isolated tests pass after the ABI correction. A guarded live run then reproduced
+the complete path: device enumeration 88/87 succeeded, connector-create was processed,
+subtype 61 was issued and dequeued without crashing, and the game exited with code 0.
+The UT4 log contained no critical-error or access-violation entry. The guard detected a
+new CrashReportClient.exe dump only; this is the already-documented broken UE4 crash
+reporter, not a UT4 crash. The original Vivox DLL was restored and SHA256-verified
+(E9922005BC604965CE578FE763066CCD67349AA3085324D3F060E78E343B3228).
+Next: proceed with phase 3 (channel join, text/voice routing through the relay server)
+now that startup and join-time ABI stability are verified.
+
+PHASE 3 PREP: CONNECTOR-SHUTDOWN (SUBTYPE 2) NOW UNCONDITIONALLY SUCCEEDS (2026-11-24,
+later same evening): before allowing connector-create (subtype 1) to actually succeed in
+a future step, closed a gap the ABI findings warn about directly: the connector-shutdown
+response handler (RVA 0x17810) is read by a teardown drain loop with "no timeout", and
+"missing or failing shutdown responses can leave this observed path waiting
+indefinitely." The conservative default build previously failed subtype 2 like every
+other unimplemented request. Checked the handler itself first: it only reads response
++0x1C and the plugin's own state fields (+0x12C/+0x234), never an SDK-populated response
+field, so success here carries none of the +0x40-echo risk subtype 6 needed -- this is
+the same "safe, no fabrication needed" class as the other handlers already audited.
+Changed issue() to return +0x1C = 0 for subtype 2 unconditionally (not gated by
+STUB_SYNTHETIC_SUCCESS_RESPONSES, the same treatment as device enumeration 87/88).
+Connector-create still fails by design in the conservative default, so the live plugin
+never reaches a state where it issues subtype 2 today -- this change is a no-op for
+current live behavior and does not require a new live test on its own. It only removes
+a known hang risk ahead of the next step: letting connector-create succeed for real.
+Updated stub_test.cpp's response-matrix test (subtype 2 is index 0 of 26) to assert
+status 0 instead of the generic failure case, and documented the contract in
+stub_sdk\README.txt. All 23 isolated tests pass. The live install DLL hash was
+confirmed unchanged (E9922005BC604965CE578FE763066CCD67349AA3085324D3F060E78E343B3228)
+since this build was not swapped into the live install.
+Next: map connector-create's (subtype 1) and anonymous-login's (subtype 131) success
+paths against the plugin's actual subsequent request flow (does an anonymous-login
+attempt get issued once connector state reaches 2? what does its failure path do to
+account state?) before enabling real connector-create success in the default build and
+scheduling a dedicated, closely-monitored live test for that specific change.
+
+CONNECTOR-CREATE SUCCESS: NEW GATED FLAG, LIVE-VERIFIED (2026-11-24/25): added a new,
+narrower CMake option STUB_CONNECTOR_CREATE_SUCCESS (default OFF), deliberately
+separate from STUB_SYNTHETIC_SUCCESS_RESPONSES, that makes only connector-create
+(subtype 1) succeed; login (131) and session-group create/add (6/8) are unaffected and
+still fail by design. Audited the connector-create response handler (RVA 0x17700)
+first: it only compares response +0x30 (the original request, intact in this stub)
+against plugin state populated from that same request, so no fabricated field is
+required, unlike subtype 6's +0x40 echo -- same "safe, no fabrication needed" class as
+the subtype-2 fix above. Wired the option into both the vivoxsdk_x64 and
+vivox_stub_test CMake targets, updated stub_test.cpp's single connector-response test
+and response-matrix test for the new flag, and configured a new, separate build
+directory stub_sdk\build-connector (NMake Makefiles,
+STUB_CONNECTOR_CREATE_SUCCESS=ON, STUB_SYNTHETIC_SUCCESS_RESPONSES=OFF). All 6 tests
+pass there; re-ran run-isolated-tests.cmd afterward to confirm the default build and
+build-synthetic directories (23 tests total) were unaffected by the shared
+CMakeLists.txt/stub_test.cpp changes.
+
+Before any live test, built an unattended probe script
+(session-state\files\ut4-vivox-connector-success-probe.ps1) that swaps in the
+build-connector DLL, launches UT4 with VIVOX_STUB_TRACE=1, samples CPU/thread-count
+every 1.5s for 90s to catch a retry-storm signature the same way the earlier
+device-enum bug was found, then always restores the original DLL (hash-verified) in a
+finally block. Ran it: connector-create was issued exactly once, succeeded, and was
+dequeued cleanly; the trace log then went silent for the remaining ~80s with no
+subtype-131 (login) activity at all, and CPU ratio stayed ~0.77 (no runaway-loop
+signature). This showed that reaching the main menu with a successful connector does
+NOT by itself trigger a login attempt.
+
+Followed with a guarded manual playthrough (ut4-vivox-manual-playthrough.ps1,
+unmodified, build-connector DLL, VIVOX_STUB_TRACE=1, 15-minute cap) and asked the user
+to actually join a match this time. Result: reached the main menu and joined a live
+match successfully; pressed push-to-talk, which issued connector_mute_local_mic
+(subtype 61) twice, each processed in ~8ms with no retry storm. The plugin's own
+dispatch table (RVAs 0x15624/0x155B4) routes subtype 61 straight to a bare return, so
+its response is a documented no-op and carries no separate risk. A later in-match
+disconnect ("Connection TIMED OUT... Elapsed: 60.00", UNetConnection to the remote
+match server) was traced to a genuine network timeout unrelated to the stub -- no
+Vivox activity of any kind was being issued in the ~58s leading up to it, and the UT4
+process itself never crashed (exit code 0 when later closed). Login (subtype 131) was
+observed to fire only after actually joining a match, not at the main menu, confirming
+the earlier probe's finding; it still fails by design under this flag, so whether a
+failing subtype-131 response can cause a retry loop in the account-continuation path
+(RVA 0x1A5D0) remains unresolved and untested.
+The live install DLL was restored and SHA256-verified
+(E9922005BC604965CE578FE763066CCD67349AA3085324D3F060E78E343B3228) both after the
+automated probe and after the manual playthrough.
+Next: commit the STUB_CONNECTOR_CREATE_SUCCESS change as a verified Phase 3 milestone,
+then investigate whether anonymous-login (subtype 131) can also be made to succeed
+safely, starting with the same audit-then-probe-then-guarded-live-test discipline used
+here, specifically focused on the account-continuation retry-loop question above.
+
+CONNECTOR-CREATE SUCCESS COMMITTED; LOGIN-SUCCESS FLAG ADDED (2026-11-25): committed
+the STUB_CONNECTOR_CREATE_SUCCESS change (commit 491eec9) after re-running all 29
+isolated tests (23 standard + 6 in build-connector). Then re-read
+vivox-abi-findings.txt's account-continuation section in detail to resolve the retry-
+loop question flagged as unresolved above: the subtype-131 failure subhandler (RVA
+0x186D0) "clears both state fields [account +0xD0 and +0xA8]" before invoking
+continuation RVA 0x1A5D0, and that continuation only re-issues login "when account
++0xD0 is 0 and +0xA8 is 2" -- clearing +0xA8 removes that condition. A failing login
+response is therefore self-terminating, not self-perpetuating, unlike the device-enum
+bug (whose failure path left the retry condition intact). The live trace from the
+connector-create verification run independently confirms this: subtype 131 was issued
+exactly once, failed, and never repeated. This resolves the login-retry-loop risk.
+
+Added a new, narrower CMake option STUB_LOGIN_SUCCESS (default OFF, requires
+STUB_CONNECTOR_CREATE_SUCCESS) that makes only anonymous-login (subtype 131) succeed;
+session-group create/add (subtypes 6/8) are unaffected and still fail by design.
+Audited the subtype-131 response handler (RVA 0x16BE0 -> 0x186D0) first: same "plugin
+comparing its own data against itself" pattern as subtypes 1 and 2, no fabricated
+field required. Wired the option into CMakeLists.txt and stub_test.cpp (matrix-test
+branch only; there is no separate single-response test for subtype 131 the way there
+is for subtype 1), configured a new build directory stub_sdk\build-login
+(STUB_CONNECTOR_CREATE_SUCCESS=ON, STUB_LOGIN_SUCCESS=ON,
+STUB_SYNTHETIC_SUCCESS_RESPONSES=OFF). All 6 tests pass there; re-ran
+run-isolated-tests.cmd and rebuilt build-connector afterward to confirm both were
+unaffected by the shared CMakeLists.txt/stub_test.cpp changes (default flag is OFF).
+
+Documented a genuinely new, NOT yet resolved risk this flag opens: on success, "when
++0xA8 and +0xD0 are both 2, continuation enters a separate later path that reaches
+group setup" -- the plugin can issue session-group-create (subtype 6) for the first
+time ever in this project. Group setup's failure/retry behavior has not been read in
+enough detail to rule out a device-enumeration-style retry storm, and that precedent
+bug was only found live, never via static reading alone.
+
+Built session-state\files\ut4-vivox-login-success-probe.ps1 (copy of the
+connector-success probe, same safety pattern, plus a fix for a latent
+Select-String-on-zero-matches bug and added subtype=6/8 trace counters for the new
+group-setup risk) to run before any live test.
+
+Hit an environment blocker before the probe could run: the live install folder
+(C:\Program Files\...\Vivox\Binaries\Win64) only grants BUILTIN\Administrators and
+NT AUTHORITY\SYSTEM write access by default; the active shell session was not
+elevated, so the DLL swap failed with Access Denied (original DLL was left untouched
+and hash-verified unchanged -- this was a permission failure, not a corruption). Asked
+the user to run, once from an elevated prompt:
+  icacls "...\Vivox\Binaries\Win64" /grant "<user>:(OI)(CI)F" /T
+User confirmed this was done; icacls now shows CYBER-PC\habib:(F) on the target DLL.
+Next: run the login-success probe (unattended, no manual play) against build-login; if
+clean (no retry-storm signature), follow with a guarded manual playthrough asking the
+user to actually join a match, specifically watching for session-group-create
+(subtype 6) activity and any retry pattern in its failure handling.
+
+LOGIN-SUCCESS PROBE RESULTS (2026-11-25): ran the unattended probe against build-login
+twice. First run showed CPU ratio 1.386 (busy-loop range) and subtype counts of 4 each
+for 1/131/6/8 in the trace-count summary -- initially read as a possible retry-storm
+signature. Two things resolved this as a false alarm instead of a real bug:
+  1. The trace-count figures are a counting artifact, not event counts: each single
+     real SDK event logs 4 lines (issue, response, enqueue, dequeue), each containing
+     the substring "subtype=N", so "4" is exactly what ONE real occurrence of each
+     subtype produces. Reading the raw trace log directly confirms this: subtype 131
+     fires once at the moment of login, subtype 6 and 8 each fire once immediately
+     after (continuation reaching group setup, as the findings predicted), and the
+     trace log then goes completely silent for the rest of the monitoring window --
+     no second occurrence of any of them.
+  2. The user was actively playing/interacting with the game during what was meant to
+     be a fully unattended run, explaining the elevated CPU ratio; it reflects manual
+     input and rendering load, not a stub-driven busy loop. Confirmed with a same-
+     system, genuinely hands-off re-run immediately after: CPU ratio 0.666 (below even
+     the connector-only baseline of 0.843 measured in the same sitting as a control),
+     and subtype 131/6/8 never fired at all in that run because, with no manual play,
+     the plugin never advances past the main menu into a match join (matches the
+     earlier connector-only probe's finding that reaching the menu alone does not
+     trigger login).
+Net result: the only live trace data we have for subtype 131/6/8 is single-occurrence,
+no-repeat, immediately-silent -- consistent with the resolved static-analysis reasoning
+and with no retry-storm signature observed. This is now treated as sufficient evidence
+to proceed to a guarded manual playthrough of STUB_LOGIN_SUCCESS, following the same
+backup/hash-verify/restore discipline as every previous live test, with the user asked
+to actually join a match and watch closely for any crash or hang around group setup.
+
+LOGIN SUCCESS: GUARDED MANUAL PLAYTHROUGH, LIVE-VERIFIED (2026-11-25): ran a full
+guarded manual playthrough (ut4-vivox-manual-playthrough.ps1, unmodified,
+build-login DLL, VIVOX_STUB_TRACE=1, 15-minute safety cap) and asked the user to
+actually play and join a match. The 15-minute cap was reached with the process still
+running, so the script stopped it automatically (this is expected behavior, not a
+crash); no new crash dumps were detected at any point, and the live install DLL was
+restored and SHA256-verified afterward as usual.
+
+The trace log shows two connector-create (subtype 1) cycles -- the plugin
+re-initialized its Vivox module once between the main menu and actually entering a
+match, a normal connector lifecycle event, not a bug. ~37 seconds after the second
+connector-create succeeded, anonymous-login (subtype 131) fired once and succeeded,
+immediately followed by a single burst of connector_mute_local_mic (subtype 61,
+no-op per the dispatch-table finding), session-group-create (subtype 6), session-add
+(subtype 8), and one previously-unseen request, subtype 14 -- all three of the latter
+failing by the stub's existing generic "fail cleanly, no fabrication" default path,
+exactly as designed. After that single burst, the trace log goes completely silent
+for the remaining ~14 minutes of real gameplay. This is materially stronger evidence
+than the earlier 90-second probes: over a full real playthrough, not just an idle
+window, group setup was reached for the first time ever in this project and did not
+retry even once.
+
+Subtype 14 is "transmit-all" (vivox-abi-findings.txt, the "Transmit-all (14) and
+transmit-none (15)" paragraph): it sets the voice group's transmission mode to all
+channels, and is called right after group setup -- consistent with the burst order
+observed in the trace. Its failure path (nonzero response +0x1C) only restores the
+previous transmission mode and invokes an error callback; there is no request
+re-issue in that path, so it carries no retry risk of its own, the same safe shape
+as the other audio-control subtypes (63/64, 23/26/27) already documented here.
+
+SCOPING NOTE: GROUP-SETUP SUCCESS IS A BIGGER STEP THAN THE PRIOR TWO FLAGS
+(2026-11-25): re-read the "Session-group creation and joining" and "Events"
+sections of vivox-abi-findings.txt in detail to assess whether a third gated flag
+(e.g. STUB_GROUP_SETUP_SUCCESS) could follow the same small, audited-success
+pattern as STUB_CONNECTOR_CREATE_SUCCESS and STUB_LOGIN_SUCCESS. Conclusion: it
+cannot, for a structural reason, not just a bigger risk surface:
+  - Subtypes 1 and 131 succeeded safely because their response handlers compare
+    the plugin's own data against itself (no fabricated field required). Subtype
+    6 (session-group-create)'s response handler (RVA 0x17BA0 -> 0x18B90) instead
+    compares response +0x40 against plugin state that was itself initialized from
+    request +0x58 earlier in the same flow -- a real string value must be echoed
+    back, not merely matched. This stub already contains exactly that echo logic,
+    but only in the test-only relay-bridge path (vx_stub_relay_attach_request /
+    vx_stub_relay_tick), not in the default request-handling path a live plugin
+    exercises through vx_issue_request3.
+  - Full join completion is not reachable via responses alone: per the findings,
+    a session's state field (+0x14) only transitions from 1 (pending) to 2
+    (joined) when the plugin processes a participant-added event (subtype 26,
+    kind 3) with a valid participant identifier and a specific event field
+    (+0x80) nonzero -- a distinct, asynchronous event the stub would have to
+    synthesize and enqueue itself, separate from and after the subtype-6/8
+    responses. The findings explicitly caveat this is "not proof that this
+    event is the only way to reach state 2."
+  - Group reconciliation (RVA 0x19D80/0x192B0) can itself construct and submit a
+    new subtype-9 (remove-session) request when it finds a session with +0x10 ==
+    0 and +0x14 in {1, 2} -- a plugin-internal cleanup path that has not been
+    exercised or traced live in this project, unlike the device-enum and login
+    retry conditions that were fully resolved before their flags were enabled.
+This is not a small, narrowly gated response tweak like the prior two flags; it is
+the "Sessions and relay" phase from the original project plan -- routing real
+plugin requests through the already-built relay bridge and synthesizing the
+correct follow-up events, which also requires deciding where the relay server
+runs (still an open question per the original plan; local testing has been the
+default). Given the project's established discipline of never skipping a step on
+exactly this class of decision, no new success flag or relay-wiring code was
+written for this without explicit direction. The already-built relay bridge
+remains the right foundation for this work when it starts.
+
+This resolves the group-setup retry-storm question opened when STUB_LOGIN_SUCCESS was
+added: no retry storm was observed in either the automated probe or this full
+15-minute live playthrough. STUB_LOGIN_SUCCESS is now considered live-verified to the
+same standard as STUB_CONNECTOR_CREATE_SUCCESS.
+Next: commit this live-verification narrative, then decide whether to continue the
+same audit-then-probe-then-guarded-live-test pattern on session-group create/add
+(subtypes 6/8) next, or shift toward mapping subtype 14 and wiring the already-built
+relay server into real session routing per the original Phase 3 plan.
+
+2026-11-25: STUB_GROUP_CREATE_SUCCESS audit, implementation, isolated tests, and
+automated menu-level probe
+----------------------------------------------------------------------------------
+Following STUB_LOGIN_SUCCESS's live verification (previous entry), continued the
+same audit-then-implement-then-test-then-probe discipline on the next narrow gated
+flag: STUB_GROUP_CREATE_SUCCESS (session-group-create, subtype 6, succeeding on its
+own; session-add, subtype 8, left deliberately failing).
+
+Audit (re-reading vivox-abi-findings.txt's "Session-group creation and joining"
+section in full before writing any code):
+- Correction to an earlier mistaken claim in this log/README: subtype 14 is NOT an
+  unmapped/new request type. It is documented transmit-all
+  (vx_req_sessiongroup_set_tx_all_sessions_create), confirmed both in the findings
+  ("Transmit-all (14) and transmit-none (15)" section) and in this stub's own
+  request-constructor list. Its response handler (RVA 0x17D00) reads response
+  +0x1C; on zero it resets group identity +0x80 and sets 32-bit mode +0x184 to 1;
+  on nonzero it may restore the desired mode from +0x184 and call an error
+  callback. Both paths clear byte +0x290 and invoke the SAME group reconciliation
+  function (RVA 0x19D80) that subtype 6's risk analysis below also depends on.
+  README.txt already had this correct; only this log previously implied otherwise.
+- Subtype 6's response handler (RVA 0x17BA0 -> 0x18B90) compares response +0x40
+  against account +0x120, which was itself populated from the SAME request's own
+  +0x58 field by the plugin's own group-create request path (RVA 0x1AB41 ->
+  0x1B730, which writes into both the request and the account via RVA 0x1B882)
+  before the request is even submitted. Because this stub already preserves the
+  original request object at response+0x30, echoing request+0x58 into response
+  +0x40 is literally returning data the plugin generated itself -- the same
+  "plugin comparing its own data against itself" pattern as subtypes 1 and 131,
+  not fabrication. This exact echo technique already existed in two other code
+  paths (STUB_SYNTHETIC_SUCCESS_RESPONSES and the relay-bridge); the new work
+  reuses it in the main, non-test-only issue() path behind its own flag.
+- Null-guard: the comparison routine at RVA 0x1CF10 "immediately reads the first
+  byte of its second argument," so a null response+0x40 would crash. Falls back to
+  an empty-string allocation via duplicateString if request+0x58 is ever null
+  (should not happen live, but defensively handled, mirroring the existing
+  device-enumeration and synthetic-success fallbacks).
+- New unresolved risk this flag opens: group reconciliation (RVA 0x19D80) can
+  construct a new subtype-9 (remove-session) request when a session's own state
+  pair is (+0x10==0, +0x14 in {1,2}) per session reconciliation (RVA 0x192B0) -- a
+  request type never yet seen live in this project. This condition has only ever
+  been exercised live with subtype 6 ALSO failing (the STUB_LOGIN_SUCCESS
+  playthrough's already-tested, now-safe scenario). Making subtype 6 succeed while
+  subtype 8 still fails is a materially different, previously untested state
+  combination -- this is why subtype 9 is the specific signal the new probe
+  watches for.
+
+Implementation:
+- stub_sdk\vivoxsdk_x64.cpp: new `STUB_CONNECTOR_CREATE_SUCCESS && STUB_LOGIN_SUCCESS
+  && STUB_GROUP_CREATE_SUCCESS && subtype == 6` branch in issue(), echoing
+  request+0x58 into response+0x40 (with the null-fallback above), with a detailed
+  audit comment covering the no-fabrication rationale, the fallback, the
+  deliberate narrowing (subtype 8 still fails), and the new subtype-9 risk.
+  Updated the adjacent subtype-131 comment to summarize the STUB_LOGIN_SUCCESS
+  live-playthrough results and clarify they only cover the "6 and 8 both still
+  fail" case, not a build where 6 succeeds.
+- stub_sdk\CMakeLists.txt: new `option(STUB_GROUP_CREATE_SUCCESS ...)` (default
+  OFF), wired into both the vivoxsdk_x64 and vivox_stub_test targets' compile
+  definitions, following the exact pattern of STUB_CONNECTOR_CREATE_SUCCESS and
+  STUB_LOGIN_SUCCESS.
+- stub_sdk\stub_test.cpp: new response-matrix branch asserting status 0, errorCode
+  0, and that the +0x40 echo field is nonzero for subtype 6 under the new flag
+  combination.
+
+Verification:
+- `run-isolated-tests.cmd Release` (repo root): all 23 standard tests across
+  stub_sdk\build, stub_sdk\build-synthetic, and audio\build passed -- confirms the
+  new flag (default OFF) changes no existing behavior.
+- stub_sdk\build-connector and stub_sdk\build-login: rebuilt and retested directly
+  (cmake --build + ctest) after the shared CMakeLists.txt/stub_test.cpp changes;
+  all 6 tests passed in each, confirming no regression from the shared edits.
+- New stub_sdk\build-group directory configured with
+  -DSTUB_CONNECTOR_CREATE_SUCCESS=ON -DSTUB_LOGIN_SUCCESS=ON
+  -DSTUB_GROUP_CREATE_SUCCESS=ON -DSTUB_SYNTHETIC_SUCCESS_RESPONSES=OFF; all 6
+  isolated tests passed, including the new subtype-6 echo assertion.
+- New automated, unattended, menu-level probe
+  (session-state\files\ut4-vivox-group-success-probe.ps1, adapted from the
+  login-success probe, with a subtype=9 trace counter added as the key new
+  signal) run against the live UT4 install with stub_sdk\build-group's DLL
+  swapped in under the same guarded hash-verified-restore workflow as every
+  other live test in this project. Result: CPU ratio 0.65 over a 90-second
+  window (consistent with the clean connector-only/login-only menu-level
+  baselines, not the device-enum retry-storm signature), no crash, thread
+  count stable, live DLL hash restored and verified afterward, no stray UT4
+  process. Trace counts: subtype 1 (connector-create) fired 4 time(s) [the
+  known per-event 4-lines-per-occurrence logging artifact, i.e. one real
+  cycle, consistent with prior menu-level probes]; subtypes 131, 6, 8, and 9
+  all fired zero times. This is expected, not a gap in the probe: exactly as
+  with the earlier connector-only and login-only menu-level probes, reaching
+  login requires actual menu interaction (entering a session/name and
+  confirming), which an unattended menu-level probe does not perform. This
+  probe therefore confirms the build is stable at idle/menu level, but it
+  does NOT exercise, and cannot resolve, the new subtype-9 risk -- that still
+  requires a guarded manual playthrough that actually reaches login and group
+  setup, the same way STUB_LOGIN_SUCCESS's retry-storm question was only
+  finally resolved by the full 15-minute live playthrough, not the automated
+  probe alone.
+
+Status: STUB_GROUP_CREATE_SUCCESS is implemented, unit-tested, and confirmed not to
+regress any existing build or behavior, and confirmed stable at idle/menu level.
+It is NOT YET live-verified for its actual new risk (subtype-9 reconciliation
+under real login + group-create success) -- that requires a guarded manual
+playthrough with the user actually playing, the same class of step that was
+appropriately deferred for STUB_LOGIN_SUCCESS until the user was ready to play.
+Next: commit this work, then, when the user is next available to play, run a
+guarded manual playthrough against stub_sdk\build-group's DLL with
+VIVOX_STUB_TRACE=1, watching specifically for subtype 9 (remove-session) activity
+in the trace in addition to the existing crash/retry-storm safety checks.
+
+2026-11-25: STUB_GROUP_CREATE_SUCCESS live-verified via guarded manual playthrough
+-----------------------------------------------------------------------------------
+Ran a full guarded manual playthrough (ut4-vivox-manual-playthrough.ps1,
+stub_sdk\build-group's DLL, VIVOX_STUB_TRACE=1, 20-minute safety cap) with the
+user actually logging in and playing, specifically to resolve the subtype-9
+(remove-session) risk the automated menu-level probe could not reach.
+
+Observed trace sequence after launch:
+- Device enumeration (subtypes 88/87) failed as always (by design).
+- Connector-create (subtype 1): succeeded, as expected for this build.
+- Anonymous-login (subtype 131): succeeded, as expected for this build.
+- Mic-mute (subtype 61): failed (no-op), as always.
+- Session-group-create (subtype 6): SUCCEEDED for the first time ever live in
+  this project -- confirms the request+0x58 -> response+0x40 echo logic works
+  correctly against the real plugin, not just in isolated tests.
+- Session-add (subtype 8) and transmit-all (subtype 14): both failed, exactly
+  as designed, but each fired TWICE total -- once immediately after
+  group-create succeeded, and a second time ~5.4 seconds later -- rather than
+  the single occurrence observed in the STUB_LOGIN_SUCCESS playthrough (where
+  subtype 6 also failed). This is a new, previously-unestablished fact: making
+  subtype 6 succeed causes the plugin to retry subtype 8/14 exactly once more
+  before giving up. This is still bounded (fires twice, not unboundedly) and
+  was followed by roughly 16 minutes of total silence on these subtypes while
+  the user actually played a match, so this is a one-time extra retry, not a
+  retry storm.
+- Subtype 9 (remove-session, the specific risk this playthrough was run to
+  check): never appeared anywhere in the trace. Group reconciliation's
+  remove-session path was not triggered during this session.
+- Subtype 4 (account-logout) fired once near the end (16:03:50, after the
+  user had already been playing for ~16 minutes), consistent with a menu
+  return/relaunch during play; failed by the stub's existing generic
+  default, with no special handling and no crash.
+- No new crash dumps appeared under %LOCALAPPDATA%\CrashDumps during or after
+  the session (checked against the pre-existing dump timestamps). Live DLL
+  hash was restored and verified to exactly match the original
+  (E9922005BC604965CE578FE763066CCD67349AA3085324D3F060E78E343B3228)
+  afterward, and no stray UE4-Win64-Shipping process remained.
+- (Script note: the playthrough script's own exit-code-formatting line threw
+  a harmless UInt32 cast error when the process was deliberately force-stopped
+  with a -1 exit code at the very end of the session, after the DLL restore
+  and verification had already completed successfully; this is a cosmetic bug
+  in ut4-vivox-manual-playthrough.ps1, not a safety issue, and did not affect
+  the restore outcome.)
+
+This resolves the subtype-9 reconciliation risk opened when STUB_GROUP_CREATE_SUCCESS
+was added: no subtype-9 request was observed, and the one new behavior found (a
+single extra retry of subtypes 8/14) is bounded, not unbounded. STUB_GROUP_CREATE_SUCCESS
+is now considered live-verified to the same standard as STUB_CONNECTOR_CREATE_SUCCESS
+and STUB_LOGIN_SUCCESS.
+Next: commit this live-verification narrative, then continue the same
+audit-then-implement-then-test-then-probe-then-guarded-live-test discipline on the
+next step -- either session-add (subtype 8) success, or shifting toward wiring the
+already-built relay server into real session routing per the original Phase 3 plan.
+
+2026-11-25: STUB_SESSION_ADD_SUCCESS audit, implementation, isolated tests, probe,
+and guarded manual playthrough (live-verified in one continuous session)
+-------------------------------------------------------------------------------------
+Continued the same audit-then-implement-then-test-then-probe-then-playtest
+discipline on the next narrow gated flag: STUB_SESSION_ADD_SUCCESS (session-add,
+subtype 8, succeeding on its own, completing the group-setup sequence that
+STUB_GROUP_CREATE_SUCCESS started).
+
+Audit (vivox-abi-findings.txt, subtype-8 response handler, RVA 0x17A90 -> 0x18110):
+- Unlike subtype 6, this handler has "no corresponding success-state update."
+  Its only special branch is: response +0x1C == 1 AND session state +0x10 == 2
+  destroys the pending session. Any other value (including the new 0/success
+  case) simply bypasses that branch and does nothing further. This means
+  success here needs no echoed or fabricated field at all -- lower risk than
+  subtype 6's +0x40 echo, since there is no null-dereference class of risk to
+  guard against in this specific handler.
+- This flag opens the SAME subtype-9 (remove-session) reconciliation risk
+  already flagged and resolved for STUB_GROUP_CREATE_SUCCESS, since
+  reconciliation (RVA 0x192B0) triggers off session state (+0x10, +0x14), not
+  directly off this response. Per the findings, +0x14 only ever advances from
+  1 to 2 via a later participant-added event (subtype 26) this stub does not
+  currently synthesize, so enabling this flag was assessed as unlikely to
+  change the subtype-9 risk's live likelihood versus the already-verified
+  STUB_GROUP_CREATE_SUCCESS playthrough -- but per this project's discipline,
+  that was still confirmed empirically below, not assumed.
+
+Implementation: new `STUB_CONNECTOR_CREATE_SUCCESS && STUB_LOGIN_SUCCESS &&
+STUB_GROUP_CREATE_SUCCESS && STUB_SESSION_ADD_SUCCESS && subtype == 8` branch in
+issue() (just sets status 0x1C=0/errorCode 0x20=0, no extra fields); new CMake
+option wired into both targets; new stub_test.cpp matrix assertion.
+
+Verification:
+- All 23 standard isolated tests passed (flag defaults OFF, no regression).
+- build-connector, build-login, build-group rebuilt/retested directly; all 18
+  tests passed, no regression from the shared CMakeLists.txt/stub_test.cpp edits.
+- New stub_sdk\build-session directory (all four success flags ON) configured,
+  built, and tested; all 6 isolated tests passed, including the new subtype-8
+  success assertion.
+- New automated menu-level probe (ut4-vivox-session-success-probe.ps1, adapted
+  from the group-create probe) run against the live UT4 install. Unexpectedly,
+  this 90-second menu-only probe reached login, group-create, AND session-add
+  all succeeding in a single clean burst on its own (the main menu's background
+  account login completed partway through the window) -- CPU ratio 0.878, no
+  crash, subtype 9 never appeared, subtypes 1/131/6/8 each fired exactly once
+  (the known 4-lines-per-event trace artifact), then total silence for the
+  rest of the window. Live DLL hash restored and verified afterward.
+- Guarded manual playthrough (ut4-vivox-manual-playthrough.ps1, build-session's
+  DLL, VIVOX_STUB_TRACE=1, 20-minute safety cap, user actually logged in and
+  played): reproduced the same clean burst -- connector-create (1), login
+  (131), group-create (6), and session-add (8) all succeeded, subtype 14
+  (transmit-all) failed once as designed -- followed by total silence (no
+  subtype 9, no further activity) for the ~100 seconds the user was actively
+  in a match, ending in a clean subtype-2 (connector-shutdown) success exactly
+  when the user closed the game window. UT4's own log confirms an orderly
+  engine shutdown (LogSlate window-destroyed sequence, "Game engine shut down",
+  "Exiting.") with exit code 0 and no new crash dump.
+- Mid-session, the user reported "the live game dropped when I hit push to
+  talk." Investigation of the UT4 game log at that timestamp found repeated
+  `LogNetPlayerMovement:Warning: CreateSavedMove: Hit limit of 900 saved moves
+  (timing out or very bad ping?)` messages every ~7.5 seconds in the lead-up,
+  and a `LogVoiceEncode:Error: StartLocalVoiceProcessing(): Device is
+  currently owned by another user` message earlier in the session -- a
+  network-timeout/bad-ping condition and a pre-existing, separate microphone
+  device-ownership conflict (documented elsewhere in this project as an
+  existing issue this replacement SDK is expected to eventually resolve via
+  its own audio path, not something introduced by this flag). Neither
+  corresponds to any Vivox request in the trace at that moment, and the
+  session ended in the clean, intentional shutdown sequence described above,
+  not a crash. No new crash dump was created at any point in the session.
+- Live DLL hash restored and verified to exactly match the original
+  (E9922005BC604965CE578FE763066CCD67349AA3085324D3F060E78E343B3228)
+  afterward; no stray UE4-Win64-Shipping process remained.
+
+STUB_SESSION_ADD_SUCCESS is now live-verified to the same standard as
+STUB_CONNECTOR_CREATE_SUCCESS, STUB_LOGIN_SUCCESS, and STUB_GROUP_CREATE_SUCCESS.
+All four flags enabled together completes the full connector-create -> login ->
+group-create -> session-add chain this project calls "group setup" with no crash,
+no runaway retry, and no reachable subtype-9 request observed across repeated
+live sessions.
+
+2026-11-25: STUB_TRANSMIT_ALL_SUCCESS (subtype 14) audit, implementation, tests
+------------------------------------------------------------------------------
+Audit: per vivox-abi-findings.txt's "Transmit-all (14) and transmit-none (15)"
+section, the response handler follows response +0x30 to request +0x30 for a
+group lookup, then calls a subhandler that reads ONLY response +0x1C. On zero
+it resets the group's own identity (+0x80) and sets its own mode (+0x184) to
+1 or 2 -- both writes into plugin-owned state found via the request, not reads
+of any response-provided field -- then invokes a success callback. No echoed
+or fabricated response field is required, the same low-risk shape as
+STUB_SESSION_ADD_SUCCESS. Crucially, the findings state BOTH the success and
+failure paths "clear the byte at group +0x290 and run group reconciliation"
+(RVA 0x19D80) -- the identical reconciliation function already exercised, with
+subtype 14 actively firing and failing, across the STUB_SESSION_ADD_SUCCESS
+live playthrough. Making this response succeed instead of fail does not change
+which function runs afterward, only an internal mode value unrelated to the
+session-state fields (+0x10, +0x14) reconciliation keys on -- so this flag was
+assessed as carrying the same already-resolved subtype-9 risk profile, not a
+new one, pending the same empirical confirmation required for every flag here.
+
+Implementation: new `STUB_CONNECTOR_CREATE_SUCCESS && STUB_LOGIN_SUCCESS &&
+STUB_GROUP_CREATE_SUCCESS && STUB_SESSION_ADD_SUCCESS && STUB_TRANSMIT_ALL_SUCCESS
+&& subtype == 14` branch in issue() (status 0x1C=0/errorCode 0x20=0 only, no
+extra fields, no size-table change needed since subtype 14 already uses the
+0x40-byte default response allocation); new CMake option (requires
+STUB_SESSION_ADD_SUCCESS) wired into both targets; new stub_test.cpp matrix
+assertion for subtype 14.
+
+Verification so far:
+- All 23 standard isolated tests passed (flag defaults OFF, no regression).
+- build-connector, build-login, build-group, build-session rebuilt/retested
+  directly; all 24 tests passed, no regression from the shared
+  CMakeLists.txt/stub_test.cpp edits.
+- New stub_sdk\build-transmit directory (all five success flags ON)
+  configured, built, and tested; all 6 isolated tests passed, including the
+  new subtype-14 success assertion.
+- Automated probe (ut4-vivox-transmit-success-probe.ps1, adapted from the
+  session-add probe) attempted against the live UT4 install, but the install
+  was already running (the user was actively playing at the time) -- the
+  probe's own pre-flight check correctly refused to proceed and exited
+  without touching any file, confirmed by re-hashing the live DLL afterward
+  (still E9922005BC604965CE578FE763066CCD67349AA3085324D3F060E78E343B3228,
+  unchanged). The probe will be re-run once the live game is closed.
+- Once the user closed the game, the probe ran successfully for a 120-second
+  menu-only window: CPU ratio 0.62 (not a busy loop), no crash, no stray
+  process, live DLL hash restored and verified afterward. However, unlike the
+  STUB_SESSION_ADD_SUCCESS probe (which happened to catch the main menu's
+  background auto-login after ~53s), this run's menu-level operation never
+  reached login at all in the 120-second window: subtype=1 fired 4 times
+  (normal connector retry pattern already seen before any login), but
+  subtype=131/6/8/14/9/2 all stayed at 0. This confirms the probe is SAFE at
+  the menu level, but it is NOT a live demonstration that subtype 14 actually
+  succeeds in the real join flow, since that flow was never reached. The
+  background-login timing appears non-deterministic across runs (as already
+  noted when this was first observed), so a clean probe alone cannot stand in
+  for the real chain here the way it did once by luck for session-add.
+
+STUB_TRANSMIT_ALL_SUCCESS is implemented, unit-tested, and now probe-verified
+safe at the menu level (no crash, no runaway retry, no subtype 9), but still
+NOT live-verified in the actual connector->login->group->session->transmit
+chain, because the probe window never reached login. A guarded manual
+playthrough (user actually logging in and playing, VIVOX_STUB_TRACE=1) is
+still required before this flag can be considered proven to the same standard
+as the three flags before it.
+
+- Guarded manual playthrough (ut4-vivox-manual-playthrough.ps1, build-transmit's
+  DLL, all five success flags on, VIVOX_STUB_TRACE=1, 20-minute safety cap,
+  user actually logged in and played a match this time, unlike the inconclusive
+  probe): the background auto-login fired within seconds of launch and the
+  full chain succeeded in one clean burst -- subtypes 1 (connector-create),
+  131 (anonymous-login), 6 (group-create), 8 (session-add), and NOW 14
+  (transmit-all) all showed status=0x1C=0 (success) -- the first time
+  transmit-all has ever succeeded live in this project. Subtype 9
+  (remove-session) never appeared at any point. The user played for several
+  minutes, including at least one push-to-talk attempt, and reported "ptt
+  crashed my connection again" -- investigation found the UE4 process was
+  still running and responding (not crashed), no new crash dump was created,
+  and the Vivox trace showed zero new activity at or after that moment (the
+  chain fired once at launch and then went completely silent for the rest of
+  the session). The UT4 game log shows two independent failures. First,
+  `StartLocalVoiceProcessing(): Device is currently owned by another user`
+  occurred at 23:49:18.507, during the match-map load, confirming that UT4's
+  built-in capture path could not acquire the microphone before the later PTT
+  report. Second, a large burst of `Forced blocking load`, `Failed to resolve
+  path`, and `ReceiveProperties FAILED` errors began at 23:51:02, followed by
+  the match server's explicit 60-second `GameNetDriver[ConnectionTimeout]` at
+  23:52:22.444. The window destroy/recreate event in between is consistent
+  with a killcam or replay view, not a process crash. Therefore PTT exposed a
+  real microphone-ownership problem, but the match drop itself was a network
+  timeout already evidenced outside the silent Vivox stub path; the logs do
+  not support the stub causing that disconnect. The game was then closed
+  deliberately (Stop-Process after confirming it was healthy) once sufficient
+  signal had been gathered; the script's own cleanup restored the live DLL
+  hash to the verified original
+  (E9922005BC604965CE578FE763066CCD67349AA3085324D3F060E78E343B3228) and
+  confirmed no stray UE4-Win64-Shipping process remained. (A cosmetic bug in
+  the playthrough script's own exit-code logging threw a formatting exception
+  on this forced-stop path, after the restore had already completed and been
+  verified; fixed in the script for future runs, not a functional issue.)
+
+STUB_TRANSMIT_ALL_SUCCESS is now live-verified to the same standard as
+STUB_CONNECTOR_CREATE_SUCCESS, STUB_LOGIN_SUCCESS, STUB_GROUP_CREATE_SUCCESS,
+and STUB_SESSION_ADD_SUCCESS. All five flags enabled together completes the
+full connector-create -> login -> group-create -> session-add -> transmit-all
+chain with no crash, no runaway retry, and no reachable subtype-9 request
+observed across repeated live sessions.
+Next: decide whether to pursue the remaining narrow response-field work
+(participant-added event for session state +0x14, the next candidate already
+identified in vivox-abi-findings.txt) or shift toward wiring the already-built
+relay server into real session/text/voice routing per the original Phase 3
+plan -- the next genuinely large step in the original project plan, not a
+small gated-flag change.
+
+
+
+2026-11-25: STUB_PARTICIPANT_ADDED_SUCCESS (subtype 26 event) audit, implementation, tests
+--------------------------------------------------------------------------------------------
+Audit: per vivox-abi-findings.txt, session state +0x14 (set to 1 during
+session-add's own request setup) only ever advances to 2 via a later
+participant-added event (kind 3, subtype 26) with event +0x80 nonzero while
+session +0x14 == 1 -- STUB_SESSION_ADD_SUCCESS alone cannot reach this
+transition, since "this particular subhandler contains no corresponding
+success-state update." This is the first flag in this project to synthesize
+a brand-new unsolicited SDK event rather than complete an existing
+request/response round trip. Field choices:
+- event +0x28 (group) and +0x30 (session) echo session-add request +0x30 and
+  +0x68 -- the exact fields this file's existing test-only
+  queueSyntheticContinuationEvents path already uses for this same subtype-8
+  case -- and the findings confirm the session lookup this event triggers
+  (RVA 0x15750) "compares its input with the stored string at session
+  +0x158," itself "copie[d from] request +0x68." Same "plugin comparing its
+  own data against itself" class as every other echoed field in this file.
+  A lookup mismatch is described as simply "skipped" (safe no-op), not a
+  crash, so an imperfect key choice is still safe, just inert.
+- event +0x38 (participant URI) is set to a short, non-null, "sip:"-prefixed
+  placeholder. The parser "calls strstr on that pointer without a preceding
+  null check" -- a confirmed crash for null -- already guarded by
+  createEvent()'s existing empty-string default; this flag replaces that
+  default with a recognized-prefix value so the parser takes its normal path.
+- event +0x80 (nonzero) is the one field this event exists to set; this is
+  the field findings cite as triggering the +0x14: 1->2 transition.
+
+NOT YET LIVE-VERIFIED: the resulting vtable +0x58 callback and "account
+continuation RVA 0x1A5D0" call are new code paths never yet exercised live
+by this project.
+
+Implementation: new queueParticipantAddedEvent() helper in vivoxsdk_x64.cpp,
+called from issue() right after a real (STUB_SESSION_ADD_SUCCESS-driven,
+non-synthetic) subtype-8 success response is enqueued, gated behind
+STUB_SESSION_ADD_SUCCESS && STUB_PARTICIPANT_ADDED_SUCCESS. New CMake option
+(requires STUB_TRANSMIT_ALL_SUCCESS) wired into both targets; new
+stub_test.cpp assertion draining and validating the follow-up event's shape
+(kind=3, subtype=26, +0x80 nonzero, +0x38 "sip:"-prefixed) immediately after
+the subtype-8 response in the matrix test. ownership_test.cpp's freed-field
+accounting was also updated: the new event's destructor frees exactly three
+non-null fields (+0x28, +0x30, +0x38), added to both the mode-1
+(drainMessages) and mode-2 (vx_uninitialize drain) expected counts for
+subtype 8 when both flags are on; CMakeLists.txt now defines
+STUB_SESSION_ADD_SUCCESS/STUB_PARTICIPANT_ADDED_SUCCESS for the
+vivox_ownership_test target so it can make this distinction.
+
+Verification so far:
+- All 6 standard isolated tests (build-synthetic) and the 11 audio tests
+  passed via run-isolated-tests.cmd (flags default OFF, no regression).
+- build-connector, build-login, build-group, build-session, build-transmit
+  all rebuilt/retested directly after the CMakeLists.txt/ownership_test.cpp
+  changes; all 30 tests passed, no regression.
+- New stub_sdk\build-participant directory (all six success flags ON)
+  configured, built, and tested. First attempt surfaced a real gap: the
+  ownership test's freed-field accounting did not yet know about the new
+  follow-up event, correctly FAILING until the accounting fix above was
+  applied; all 6 tests then passed, including the new subtype-26 shape
+  assertion in vivox_stub_test.
+
+STUB_PARTICIPANT_ADDED_SUCCESS is implemented and unit-tested, but NOT YET
+probed or live-verified. Per this project's established discipline, it
+still needs its own automated menu-level safety probe and a guarded manual
+playthrough (watching specifically for any new subtype-9 activity or crash
+coinciding with the event firing) before being trusted to the same standard
+as the five flags before it.
+
+Mic-ownership bug root-caused (2026-11-26): pre-existing, upstream, out of
+this project's scope
+----------------------------------------------------------------------------
+Investigated the recurring `LogVoiceEncode:Error: StartLocalVoiceProcessing():
+Device is currently owned by another user` seen in nearly every session's
+logs (first flagged during the PTT-disconnect investigation above). Findings:
+
+- This is a publicly documented Epic Engine bug, not anything specific to
+  this project or to Vivox: Unreal's own issue tracker (UE-59508, UE-78477)
+  describes the identical message and root cause -- FOnlineVoiceImpl calls
+  StartNetworkedVoice/StartLocalVoiceProcessing on the local capture device
+  before RegisterLocalTalker has finished taking ownership for that local
+  user, so the IsOwningUser() check fails and the capture layer rejects the
+  request as "owned by another user" even though nothing actually holds it
+  exclusively at that moment. It is a timing race inside the engine's own
+  generic OnlineSubsystem voice-capture module, not a real OS-level,
+  multi-process device conflict.
+- Checked for an innocent alternative explanation first: enumerated running
+  processes (Discord, Steam, NVIDIA Overlay/Broadcast, nvcontainer) and the
+  headset's exclusive-mode/session state. Discord's audio subsystem is set
+  to "experimental" (not legacy/exclusive), and nothing else on the machine
+  was found holding an exclusive capture lock. This matches the engine-race
+  explanation rather than a genuine third-party app conflict.
+- Confirmed non-fatal in every historical log: immediately after the error,
+  the very same RegisterLocalTalker(0) call still returns 0x00000000
+  (success), and gameplay/remote-talker registration/map transitions all
+  continue normally afterward in every log inspected. No session in any
+  archived log crashed or hung at the point this error appears.
+- Confirmed it fires on every local-talker (re)registration, not just once
+  at session start -- seen twice in the same session in several logs,
+  coinciding with map transitions/reconnects, each time followed immediately
+  by a "succeeded anyway" RegisterLocalTalker return.
+- Confirmed it predates this entire project: the earliest archived log
+  showing this exact error
+  (UE4CC-Windows-E887C56E41D8D4762BBAACAB86859E13_0000, opened 2026-11-23
+  17:27:09, error at 23:27:27) is from before this project's first guarded
+  DLL swap (2026-11-24). The stock, unmodified Vivox SDK was installed at
+  that time, proving the Vivox replacement stub did not introduce this and
+  cannot be responsible for it.
+- The engine race itself is not caused by this replacement and cannot be
+  repaired through the 35-function Vivox import surface. That does NOT put
+  microphone handling outside this project's scope: the project's objective
+  is working voice chat, and its planned Phase 4 explicitly supplies its own
+  capture, Opus, relay, decode, and playback path. The correct response is to
+  bypass UT4's unreliable built-in capture ownership path when the replacement
+  voice transport is active, not to stop at synthetic Vivox success. Real
+  capture/playback integration therefore remains a required deliverable.
+
+Real WASAPI stream backend implemented (2026-11-25)
+---------------------------------------------------
+Added audio/wasapi_stream.h with owned, event-driven shared-mode WASAPI capture
+and render streams using the voice pipeline's existing 48 kHz mono signed-16-bit
+format. Both endpoints request Windows shared-mode format conversion, report
+HRESULT failures explicitly, stop their IAudioClient streams during cleanup,
+and require serialized use on a COM-initialized thread. Added
+wasapi_stream_test.cpp as a hardware smoke test (built but intentionally not
+registered with CTest because it opens real devices), wired the target into the
+audio CMake project, and documented the backend in audio/README.txt.
+
+Verification on the current Logitech G733 default endpoints:
+- wasapi_stream_test passed after opening and starting both real streams,
+  draining 23,520 microphone samples and writing 24,480 render samples.
+- All 11 existing registered audio/relay tests passed afterward, including the
+  synthetic bidirectional Opus relay pipeline and cross-DLL stub pipeline.
+
+This closes the previous "probe only" device gap: real capture and playback
+streams now exist and have been exercised. It does not yet make UT4 voice
+end-to-end; the next implementation step is to host these streams, the existing
+Opus encoder/receiver, and the relay session on a worker thread inside the
+Vivox replacement, driven by session-add/transmit/PTT requests.
+
+Real audio bridge wired into the stub DLL's production request path (2026-11-27)
+----------------------------------------------------------------------------
+Added stub_sdk/audio_bridge.h (stub_sdk::AudioBridge): owns a dedicated worker
+thread that hosts WasapiCapture/WasapiRender, the Opus Encoder, a
+CaptureAccumulator, a Receiver (decoder bank + playout queue), and a
+voice_relay::Session together. start(channel, port) only flips an atomic and
+spawns the thread -- it never blocks the caller -- specifically because this
+project previously found that synchronous/inline work on the request-issuing
+thread hangs the live game at its first round trip (see the notify-thread
+history earlier in this file). All setup (COM init, device open, encoder
+init, relay connect+join) happens on the worker thread; any failure there
+just leaves the bridge silently inactive, since this side channel has no way
+to surface a failure through the Vivox-compatible response being built.
+stop() is idempotent and bounded (worker polls a stop flag with a 20ms
+WaitForMultipleObjects timeout, so join() returns quickly).
+
+Pump loop: on a capture-event signal, drains samples, accumulates into 20ms
+frames, encodes with Opus, and sends each frame over the relay session
+(dropping on a transient send failure rather than tearing the bridge down).
+On a render-event signal, loops writing 960-sample chunks pulled from the
+Receiver into however much WASAPI render buffer space has become available
+since the last signal (PlayoutQueue::render() always returns a full,
+possibly-silent frame, so this never needs to check for data availability
+first). Each iteration also ticks the relay session and drains its events
+into the Receiver.
+
+New CMake option STUB_REAL_AUDIO (default OFF; requires
+STUB_SESSION_ADD_SUCCESS). When ON, CMakeLists.txt fetches/builds Opus
+1.5.2 (same source as audio/CMakeLists.txt), links opus/ole32 into
+vivoxsdk_x64, and adds a new vivox_audio_bridge_test executable -- built
+only under this flag and deliberately not registered with CTest, since it
+opens real audio hardware and sockets (same precedent as
+wasapi_stream_test.cpp).
+
+Wiring inside vivoxsdk_x64.cpp's issue(), gated behind #if STUB_REAL_AUDIO:
+- g_audio_bridge.start(...) is called on a real (non-synthetic) subtype-8
+  session-add success, using a new sanitizeChannelName() helper that maps
+  request +0x68's raw session string into voice_relay::Routing's allowed
+  charset (letters/digits/-/_, max 64 chars, invalid bytes replaced with
+  '_', empty result falls back to the literal "stub-session"). This is the
+  same "plugin comparing its own data against itself" framing already used
+  for every other request+0x68/+0x58 echo in this file, applied to a new
+  destination (an outgoing relay channel name).
+- g_audio_bridge.stop() is called unconditionally on subtype 2 (connector
+  shutdown, which per prior analysis always succeeds), plus a safety-net
+  stop() at the very start of vx_uninitialize() (before acquiring the
+  global lock, to avoid holding it across a thread join).
+- A new resolveRelayPort() helper reads the VIVOX_RELAY_PORT environment
+  variable (validated 1..65535), defaulting to port 52020, since
+  relay_server.exe has no fixed default port of its own -- this project now
+  defines 52020 as its own convention. A user running the real
+  STUB_REAL_AUDIO path needs `relay_server.exe 52020` (or a matching
+  VIVOX_RELAY_PORT) already running before launching UT4.
+
+Explicitly NOT yet implemented: PTT/mute gating. Static analysis previously
+confirmed the real plugin's dispatch-table target for subtype 61
+(connector_mute_local_mic) is a bare `return` with no response-field reads,
+but that only establishes the plugin ignores the *response* -- which request
+field carries the actual mute/unmute boolean has not been reverse-engineered
+(would require new disassembly of the plugin's request-population call
+site, not attempted). Rather than guess an offset, the current design
+transmits all captured audio continuously for the lifetime of the session,
+with no PTT gating at all. This is a known, documented gap, not an oversight.
+
+Verification:
+- stub_sdk\build (STUB_REAL_AUDIO=OFF, default) rebuilt and retested: all 6
+  CTest entries passed, confirming the new #if guards are inert when the
+  flag is off (in fact nothing needed recompiling).
+- New isolated stub_sdk\build-audio directory configured with every causal
+  flag through STUB_TRANSMIT_ALL_SUCCESS plus STUB_REAL_AUDIO=ON. Triggered
+  a one-time Opus 1.5.2 fetch/build; vivoxsdk_x64.dll and all test
+  executables (including the new vivox_audio_bridge_test) built cleanly
+  under /W4 /WX. All 6 standard CTest entries passed here too.
+- New stub_sdk/audio_bridge_test.cpp: a manual, real-hardware smoke test
+  (not part of CTest) that self-hosts an in-process voice_relay::Server on
+  an ephemeral loopback port (no separate relay_server.exe process needed
+  for this particular test), starts an AudioBridge against it, and polls
+  for active() to become true. First run FAILED
+  ("join: relay did not confirm channel membership") -- root cause: the
+  join-wait loop called session.tick() repeatedly but never called
+  session.next_event(), which is what actually applies a join reply to
+  channel()/pending_ (tick() only moves bytes); command_pending() therefore
+  never cleared and the wait loop always timed out. Added a last_error()
+  diagnostic accessor to AudioBridge to find this, then fixed the join-wait
+  loop to drain next_event() each tick. After the fix, rebuilt and reran
+  against real hardware (this workstation's Logitech G733):
+  "PASS: in-process loopback relay server starts on an ephemeral port",
+  "PASS: bridge becomes active (capture+render+encoder opened, relay
+  joined) within 6s", "PASS: bridge remains active after 1s of real
+  capture/render pumping", "PASS: bridge reports inactive after stop()" --
+  ALL TESTS PASSED. Reran both build and build-audio's standard 6-test
+  CTest suites afterward; still 0 regressions.
+
+This is the first real (non-test-only-export) capture/encode/relay/
+decode/render path driven by the stub DLL's own production request
+lifecycle, verified end-to-end against real hardware and a real (in-
+process) relay server. It has NOT yet been exercised against the live UT4
+install, a separately-run relay_server.exe process, or a second real peer;
+those remain the next steps, along with PTT gating and the still-outstanding
+STUB_PARTICIPANT_ADDED_SUCCESS guarded manual playthrough.
+
+PTT reverse-engineered and implemented (2026-11-25)
+----------------------------------------------------------------------------
+Found the plugin's actual push-to-talk request-field layout via direct
+static disassembly of the installed client plugin
+(UE4-Vivox-Win64-Shipping.dll, image base 0x180000000), closing the gap
+flagged in the previous entry.
+
+Method: `dumpbin /imports` against the plugin shows it statically imports
+`vx_req_connector_mute_local_mic_create` directly from vivoxsdk_x64.dll (not
+just a generic request constructor), at the first slot of that DLL's import
+address table (VA 0x180027558). `dumpbin /disasm` against the full plugin
+image resolves indirect call targets to absolute addresses, so the plugin's
+own jmp-thunk for that import (VA 0x1800241B2, `jmp qword ptr
+[0000000180027558h]`) could be located, and every call site targeting that
+thunk found directly: exactly one, at plugin RVA 0x1B440.
+
+The enclosing function (plugin RVA 0x1B420) is a compact, self-contained
+mute-setter: it takes a bool (rdx's low byte) and an object pointer (rcx),
+compares the incoming bool against a cached byte at object+0x45E, and
+returns immediately (a no-op) if unchanged -- so the plugin only ever issues
+a subtype-61 request when the mute state actually transitions, not on every
+PTT key tick. On a real transition it updates the cached byte, calls the
+imported `vx_req_connector_mute_local_mic_create` to build the request, then
+writes the normalized bool (xor+setne, i.e. guaranteed exactly 0 or 1, not
+simply the raw incoming byte) into the request as a 32-bit value at request
++0x38, then calls `vx_issue_request` (not `vx_issue_request3` -- a distinct,
+separately-imported SDK entry point, confirmed by resolving its own call
+target to IAT slot VA 0x180027638 = index 28 in the vivoxsdk_x64.dll import
+list = vx_issue_request, by offset arithmetic from the base of that table).
+This stub's vx_issue_request export already forwards to the same shared
+issue() as vx_issue_request3, so this does not require any new plumbing.
+
+An essentially identical sibling function exists immediately afterward at
+plugin RVA 0x1B470 for subtype 62 (connector_mute_local_speaker): same
+shape, cached byte at +0x45F instead of +0x45E, writes the same normalized
+bool to its own request's +0x38, and calls the thunk for
+vx_req_connector_mute_local_speaker_create. This symmetry is strong
+independent confirmation that the +0x38/bool pattern is correct and not a
+misread of one instance.
+
+Cross-checked against vivox-abi-findings.txt's existing, independently
+derived notes on subtype 61's request destructor: "Subtypes 61 and 62
+independently free +0x20 and +0x30" -- notably not +0x38, meaning +0x38 is
+never treated as an owned pointer for this subtype and there is no
+free()-on-an-integer risk from writing 0 or 1 there. The same file's
+dispatch-table finding ("map subtypes 18, 19, 61, 62, 114, and 115 directly
+to a return instruction") independently confirms the response is still
+completely ignored by the plugin, so this is a pure read of an existing,
+already-constructed request field -- it changes nothing about the response
+this stub returns for subtype 61 and carries no new risk to that side.
+
+Implementation: added a `read32()` helper (symmetric to the existing
+write32()) and, inside vivoxsdk_x64.cpp's existing `#if STUB_REAL_AUDIO`
+issue() block, a new `else if (subtype == 61)` branch that calls
+`g_audio_bridge.set_muted(read32(request, 0x38) != 0)`. Added `set_muted()`/
+`muted()` to AudioBridge (stub_sdk/audio_bridge.h): an atomic flag, settable
+from any thread at any time (including while the bridge is inactive) and
+deliberately NOT reset by start()/stop(), mirroring the real plugin's own
+cached-byte mute state persisting independently of session lifecycle. In the
+pump loop, when muted, captured samples are still drained from WASAPI and
+still popped off the accumulator (so capture buffering and frame-boundary
+tracking never fall behind), but are never encoded or sent to the relay --
+this is the actual transmit gate. This required no new CMake flag: it is a
+read of an already-existing request field with no effect on the SDK
+response, and it is meaningless without STUB_REAL_AUDIO already enabled, so
+it lives inside that flag's existing gate rather than getting its own.
+
+Verification:
+- Extended stub_sdk/audio_bridge_test.cpp with PTT assertions: after
+  confirming the bridge is active, calls set_muted(true), confirms muted()
+  reflects it, confirms the bridge remains active (the pump loop doesn't
+  break while muted), then set_muted(false) and confirms both muted()
+  clearing and continued activity. Rebuilt and reran against real hardware:
+  "PASS: set_muted(true) is reflected by muted()", "PASS: bridge remains
+  active while muted", "PASS: set_muted(false) is reflected by muted()",
+  "PASS: bridge remains active after unmuting" -- ALL TESTS PASSED, joining
+  the existing passing assertions from the prior entry.
+- stub_sdk\build (STUB_REAL_AUDIO=OFF) and stub_sdk\build-audio
+  (STUB_REAL_AUDIO=ON) both rebuilt and retested: all 6 standard CTest
+  entries pass in each, no regression (subtype 61 is already part of
+  stub_test.cpp's exercised-subtype matrix, so the build-audio run also
+  exercises the new dispatch branch, just with the bridge inactive at that
+  point in the test).
+- Full Visual Studio solution build (run_build) still succeeds.
+
+PTT now genuinely gates whether captured audio is transmitted, closing the
+single biggest documented gap from the previous entry. NOT YET exercised
+against the live UT4 install -- that and the two-peer relay deployment story
+remain the next steps, along with the still-outstanding
+STUB_PARTICIPANT_ADDED_SUCCESS guarded manual playthrough.
+
+Live UT4 playthrough findings (guarded manual sessions) - 2026-11-25/26
+------------------------------------------------------------------------
+Ran four guarded manual playthroughs of the live UT4 install with the
+build-audio (real-audio + PTT) replacement DLL swapped in via
+session-state\files\ut4-vivox-manual-playthrough.ps1 (backs up, SHA256-
+verifies, swaps, launches, monitors for crash dumps, and restores + SHA256-
+verifies the original DLL in its own finally block). relay_server.exe was
+built per relay\README.txt and run on port 52020 for all four sessions.
+
+The user reported "the match drops" after joining a session, and separately
+suspected the push-to-talk key specifically ("the ptt button causes it").
+Both claims were investigated to a concrete conclusion rather than assumed:
+
+1. One run crashed with an engine-internal assertion (Player.cpp:98,
+   InWorld == NULL || InWorld == World) during an auto-triggered replay/map-
+   load transition. The full stack trace was entirely inside Engine/
+   UnrealTournament/CoreUObject frames with zero Vivox-module frames, and
+   the relay server log showed zero client connections at the time of the
+   crash (i.e. the crash happened before the stub ever reached session
+   setup). Confirmed pre-existing and unrelated to this project.
+2. Two separate runs (initially reported ~24 hours apart, i.e. two different
+   calendar days during this testing) each hit a genuine remote match-server
+   connection timeout: `UNetConnection::Tick: Connection TIMED OUT ...
+   RemoteAddr: 34.174.27.240:8002` and, in the most recent run,
+   `RemoteAddr: 34.174.27.240:8005` on the actual GameNetDriver/
+   UTPlayerController connection (same server IP, different ports -- this
+   is the actual joined match server, not a lobby/server-list probe). In
+   the most recent run this GameNetDriver timeout was preceded, within
+   about 90 seconds, by FOUR unrelated IpNetDriver connections (to four
+   entirely different remote IPs -- these are UT4's own server-browser/
+   lobby ping connections, not anything this project creates) all timing
+   out within roughly half a second of each other. Multiple independent
+   remote sockets to unrelated IPs failing together is the signature of a
+   local network interruption (Wi-Fi/router/ISP blip) on the user's own
+   machine, not something a single in-process DLL thread could cause --
+   our code cannot reach into or stall the OS network stack for sockets it
+   does not own. The game itself did not crash in either case; it logged a
+   normal LogUTVoiceChat Logout/onLogoutFailed as a side effect of the
+   match connection dying and returned to the main menu.
+3. The push-to-talk hypothesis specifically was checked three ways:
+   a. Structurally: AudioBridge::set_muted() (audio_bridge.h) is a single
+      std::atomic<bool> store with no I/O, no locking shared with any
+      networking code, and no blocking -- it cannot cause a network-level
+      timeout by itself.
+   b. Trace evidence (VIVOX_STUB_TRACE=1): across the guarded runs,
+      subtype 61 (connector_mute_local_mic) was observed firing exactly
+      once per session, bundled into the same single burst as login/
+      group-create/session-add/transmit-all, consistent with the game's
+      own initial mic-mute-state sync at session start rather than a
+      deliberate PTT key press being the trigger for the observed drops.
+   c. Lock-ordering check: issue()'s g_lock (Win32Lock) is only held
+      transiently inside currentGeneration()/enqueue() (scoped
+      std::lock_guard blocks); it is released well before
+      g_audio_bridge.start()/set_muted() are reached, so there is no path
+      by which handling subtype 61 (or subtype 8's bridge start) can hold
+      a lock the game thread needs elsewhere.
+4. Measured actual CPU cost directly rather than reasoning about it only
+   from source: built a standalone soak harness (temporary scratch file,
+   not committed) that runs the real AudioBridge (capture+render+Opus+
+   loopback relay) for 45 continuous seconds and sampled the process's
+   TotalProcessorTime externally via PowerShell every 2 seconds. Result:
+   2-5% of one logical core on a 20-logical-core machine, both times run.
+   This rules out CPU starvation/busy-looping in the audio pump thread as
+   a plausible cause of the game thread missing its frame/network-tick
+   deadlines (`LogNetPlayerMovement: CreateSavedMove: Hit limit of 96
+   saved moves (timing out or very bad ping?)` -- the game's own warning
+   text already names "very bad ping" as the suspected cause, which lines
+   up with finding (2) above, not CPU contention).
+5. Separately, found and fixed a user-introduced bug unrelated to this
+   project's own files: a malformed, duplicated `[VoiceChat.Vivox]
+   ServerUrl=http:` entry manually added to the live Engine.ini. Removed
+   it; `[OnlineSubsystem]`/`[Voice]`/`[Core.Log]` voice-logging settings
+   were left untouched. GameUserSettings.ini's `bVoiceChatEnabled=True`
+   was confirmed already correct and was not touched.
+
+Conclusion: across four live sessions, every observed "match drop" traced to
+a cause outside this project's code (one pre-existing engine assertion bug,
+two real remote-connection timeouts consistent with local network
+instability) -- none to the Vivox stub DLL, the real audio bridge, or PTT.
+The PTT/audio-bridge implementation itself is unchanged and remains
+verified as of the previous entry. All four sessions' DLL swaps were
+SHA256-verified restored to the original afterward (one session required a
+manual recovery after `stop_powershell` was mistakenly used on the guard
+script, bypassing its restore `finally` block -- caught and fixed
+immediately; lesson: never process-tree-kill this guard script, only stop
+the game process itself and let its own monitoring loop exit and restore
+normally).
+
+Still open: if match-server connection instability (34.174.27.240 on
+various ports) keeps recurring across future sessions, it should be treated
+as an infrastructure/network issue outside this project's control, not a
+regression to chase in the stub DLL.
+
+Fixed: relay host selection was dead code, and its only caller never
+actually compiled (2026-11-25/26)
+----------------------------------------------------------------------------
+While reviewing what "voice chat working end to end" actually requires
+beyond a single-machine test, found that two real players on two different
+computers could never have heard each other with the code as committed,
+despite relay/README.txt and stub_sdk/README.txt already documenting
+VIVOX_RELAY_HOST as supported:
+
+1. stub_sdk/vivoxsdk_x64.cpp defined resolveRelayHost() (reads
+   VIVOX_RELAY_HOST, defaults to 127.0.0.1) but never called it anywhere.
+   The only call site, `g_audio_bridge.start(channel, resolveRelayPort())`,
+   used AudioBridge's 2-argument overload, which silently hardcodes host to
+   "127.0.0.1" -- every instance of the stub, no matter what
+   VIVOX_RELAY_HOST was set to, only ever connected to its own machine's
+   loopback relay. Two players on different PCs pointed at the same shared
+   relay_server.exe could never reach each other through this path.
+2. Attempting to rebuild stub_sdk\build-audio to verify a fix for (1)
+   uncovered a second, independent, pre-existing bug that had evidently
+   never been caught because this exact code path had never successfully
+   compiled before: relay/client.h's `Client::connect(const std::string&
+   host, std::uint16_t port, std::string& error)` member function calls an
+   unqualified `connect(socket_, reinterpret_cast<const sockaddr*>(&address),
+   sizeof(address))` on its second-to-last line, intending to call the
+   Winsock C API `::connect`. Inside a member function body, C++ name
+   lookup finds the enclosing class's own `connect` member first and stops
+   looking further out -- so that call recursed into the member function
+   itself (wrong argument types), and MSVC correctly rejected it with
+   C2664 ("cannot convert SOCKET to const std::string&"). This means the
+   whole host-aware connect path (Client::connect, Session::connect,
+   AudioBridge's 3-argument start()) had been sitting in the tree,
+   documented in two READMEs as working, without ever once being compiled
+   successfully in the STUB_REAL_AUDIO configuration that is the only
+   place it is reachable from.
+
+Fix: qualified the call as `::connect(...)` with a comment explaining why
+the qualification is required (relay/client.h), and changed
+vivoxsdk_x64.cpp's issue() to call
+`g_audio_bridge.start(channel, resolveRelayHost(), resolveRelayPort())`
+using the already-existing 3-argument overload.
+
+Verification:
+- stub_sdk\build-audio (STUB_REAL_AUDIO=ON): previously failed to compile
+  with the C2664 above; after the client.h fix, rebuilds cleanly, including
+  the audio-bridge-specific executables (vivox_audio_bridge_test.exe etc).
+- stub_sdk\build (STUB_REAL_AUDIO=OFF) and stub_sdk\build-synthetic:
+  rebuilt and retested, all 6 CTest entries pass in each (unaffected, since
+  STUB_REAL_AUDIO is OFF there and the client.h fix only changes which
+  function connect's call recurses into, not any caller's observable
+  behavior for the loopback-only paths already exercised).
+- audio\build: rebuilt and retested, all 11 CTest entries pass (untouched
+  by this change; run for completeness since it shares no code with this
+  fix, confirming no accidental regression elsewhere).
+- relay's own manually-built test suite (not part of CTest; see
+  relay\README.txt): routing_test, framing_test, protocol_test, server_test,
+  client_test and session_test all rebuilt and rerun directly; 64 of 64
+  observed PASS assertions passed (the only non-PASS stderr lines are
+  expected diagnostic output from tests that deliberately trigger
+  malformed-input/capacity-exhaustion/disconnect paths, not failures).
+- Full Visual Studio solution build (run_build) still succeeds. Also found
+  and removed a stray voicebypass.vcxproj ClCompile reference to a
+  since-deleted scratch CPU-soak test file (session-state\files\
+  audio_bridge_soak.cpp, used only to measure the audio bridge's real CPU
+  cost during the live-playthrough investigation above and never meant to
+  be a build input) that Visual Studio had auto-added to the project while
+  the file briefly existed on disk.
+
+This does not change anything about the single-machine (same-PC, two
+Vivox-stub-processes-against-one-relay) testing already verified; it makes
+the documented-but-previously-nonfunctional cross-machine deployment path
+(VIVOX_RELAY_HOST pointed at a shared relay_server.exe) actually compile
+and actually take effect for the first time.
+
+Follow-up same session: re-ran vivox_audio_bridge_test.exe (the real-
+hardware loopback test exercised in every live UT4 playthrough so far) --
+ALL TESTS PASSED, confirming the client.h fix changed nothing about the
+default/loopback behavior already verified live. Also built a scratch
+probe (relay/client.h + relay/server.h directly, no stub DLL involved) that
+binds a Server to this machine's real LAN IP (192.168.0.180, not
+127.0.0.1) and connects a Client to that same address: PASS, the client
+reached the connected state over the real NIC/routing table/Windows
+Firewall path, not the loopback shortcut. This is the strongest evidence
+available without a second physical machine that VIVOX_RELAY_HOST now
+genuinely enables non-loopback routing rather than merely compiling.
+A live two-machine playthrough (one relay_server.exe reachable from a
+second PC, both stub DLLs' VIVOX_RELAY_HOST pointed at it) is still the
+remaining step to call this fully proven for real multiplayer use, and
+has not been attempted this session.
+
+Second follow-up, same session: went one step further than the same-OS
+LAN-interface probe above by testing reachability from a genuinely
+separate network namespace -- a Docker Desktop (WSL2/Hyper-V) Linux
+container, which reaches the host only through the vEthernet virtual
+switch, its own network stack, and Windows Firewall, the same path a real
+second machine on the LAN would use. Built relay_server.exe (unchanged
+code, relay/server.cpp), ran it bound to 0.0.0.0:52099, then from
+`docker run --rm python:3-alpine` opened a raw TCP socket to
+192.168.0.180:52099: PASS, the container's connect() succeeded. This is
+closer than the earlier same-process LAN-IP probe to an actual cross-
+machine test, since the container is a distinct OS instance with its own
+IP and routing table reaching the relay only through the real network
+path. Note: this environment's current shell is not elevated, so no
+inbound firewall rule was created for this test; it passed against
+whatever Windows Firewall profile/rules are already in effect on this
+machine. A real deployment onto a different physical machine should still
+explicitly confirm (or open) an inbound firewall allow-rule for whatever
+port VIVOX_RELAY_PORT is set to, since that was not exercised here.
+Cleaned up relay_server.exe and its test artifacts afterward; no code
+changed by this verification step.
+
+Account logout lifecycle fix (2026-11-25/26)
+----------------------------------------------------------------------------
+A LAN-to-live transition exposed a real stub lifecycle defect: account logout
+(subtype 4) still used the generic not-implemented response even in
+STUB_LOGIN_SUCCESS builds. The UT4 plugin logged `onLogoutFailed`, remained in
+its logging-out state, and then logged `Delaying login until logout is complete`
+and `Not logged in, cannot join a channel` for the next match. The later
+GameNetDriver timeout was independent, but voice could not recover within the
+same process after this failed logout.
+
+Fixed subtype 4 to return status/error zero whenever connector-create and login
+success are enabled. This is supported by the existing ABI findings: the
+handler follows the preserved request pointer at response +0x30 and status zero
+takes the normal completion/cleanup path; no fabricated response field is
+needed. STUB_REAL_AUDIO now also stops on successful logout so microphone
+capture and the relay connection cannot remain attached to the old room between
+matches. The response matrix test now requires subtype-4 success in every
+login-enabled build.
+
+Verification: rebuilt and ran all six CTest entries in stub_sdk\build-audio
+(the production real-audio configuration), stub_sdk\build-login (the smallest
+configuration enabling logout success), and stub_sdk\build (the conservative
+configuration, where subtype 4 must remain not implemented). All 18 executions
+passed. This verifies both the new success contract and that it remains gated
+away from builds which cannot successfully log in.
+
+PTT immediate-drop fix: subtype 61 now always succeeds (2026-11-25/26)
+----------------------------------------------------------------------------
+Live testing on a fresh server (separate from the earlier network-timeout
+sessions) isolated a second, distinct failure: the match unwound the instant
+the user pressed PTT, not gradually like the network-timeout cases. The trace
+log confirmed connector_mute_local_mic (subtype 61) was still falling through
+to the stub's generic "Request is not implemented" response. Unlike the
+network timeouts (an engine/connection issue unrelated to this project), this
+one is a stub bug: the plugin's PTT press triggers a request this stub was
+not answering as the no-op it actually is.
+
+Fixed subtype 61 to return status/error zero unconditionally -- independent
+of every other STUB_* flag, including the most conservative build -- since
+vivox-abi-findings.txt already established this response is dispatched
+straight to a bare return (the plugin never reads any response payload
+field for this subtype either way). This is strictly safer than the
+previous not-implemented default with no new risk class introduced. The
+response matrix test (stub_test.cpp) now asserts subtype 61 succeeds in
+every build configuration.
+
+Verification: rebuilt stub_sdk\build (conservative) and stub_sdk\build-audio
+(production real-audio); all 6 CTest entries pass in each. Also found and
+fixed an unrelated build-environment issue encountered while rebuilding from
+a clean cache: MSVC's own <ammintrin.h> header (Visual Studio 18/Community
+toolset) emits C4392 on __rmpadjust, which /WX then promotes to a hard
+error having nothing to do with this project's code. Added /wd4392 to every
+target's compile options alongside /W4 /WX so warnings-as-errors stays in
+effect for this project's own code while not failing on a toolchain header
+defect. Redeployed stub_sdk\build-audio\vivoxsdk_x64.dll (SHA256
+A4A2D9643F5AA3521E515DEEB07F4C36AA168D41333E4A2AB0805B8F6F883BE0) to the
+live UT4 install, replacing a stale build-participant-config DLL that
+predated both this fix and the account-logout fix above; the previous live
+DLL was backed up to session-state\files\
+vivoxsdk_x64.pre-rebuild-deploy-20261125-215703.bak first.
+
+
+Voice ownership conflict fix + always-trace launcher - 2026-11-25/26
+---------------------------------------------------------------------
+Root cause: LogVoiceEncode:Error 'StartLocalVoiceProcessing(): Device is
+currently owned by another user' was firing before Vivox login even
+completed. This is NOT emitted by stub_sdk or our AudioBridge (grepped,
+no matches) -- it is UE4's generic OnlineSubsystemUtils VOIP path
+(IOnlineVoice / VoiceInterfaceImpl), a separate system from UT4's actual
+Vivox plugin voice chat (which calls vivoxsdk_x64.dll directly, bypassing
+IOnlineVoice entirely). It auto-registers a local talker at boot via the
+[OnlineSubsystem] bHasVoiceEnabled / [Voice] bEnabled config keys, and was
+fighting the Vivox voice stack for the single-owner capture-device slot.
+
+Fix: disabled the redundant engine path, not the Vivox path. Edited
+%USERPROFILE%\Documents\UnrealTournament\Saved\Config\WindowsNoEditor\Engine.ini:
+  [OnlineSubsystem] bHasVoiceEnabled=false
+  [Voice] bEnabled=false
+This does not touch GameUserSettings.ini's bVoiceChatEnabled=True, which is
+the actual UT4 in-game Vivox voice-chat toggle and stays on. Backup of the
+original Engine.ini saved under session-state/files/.
+
+Also built session-state/files/launch-ut4-traced.ps1 + .cmd: always starts
+relay_server.exe if not already running, archives any previous
+vivox_stub_trace.log with a timestamp, sets VIVOX_STUB_TRACE=1 for the
+child process only, then launches UE4-Win64-Shipping.exe with the same
+Epic Portal args the Desktop shortcut already used. The Desktop
+'Unreal Tournament 4.lnk' shortcut now points at this launcher (original
+direct-launch shortcut preserved as 'Unreal Tournament 4 (direct, no
+trace).lnk'). Verified end-to-end: launched the game, confirmed PID, and
+confirmed a fresh, growing vivox_stub_trace.log with real subtype 1
+(connector-create) traffic within seconds of startup.

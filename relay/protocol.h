@@ -1,0 +1,122 @@
+// Experimental relay command processing; transport must authenticate clients and serialize calls.
+#pragma once
+
+#include "framing.h"
+#include <cstddef>
+#include <cstdint>
+#include <stdexcept>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace voice_relay {
+
+namespace protocol {
+constexpr std::uint8_t join = 1;
+constexpr std::uint8_t leave = 2;
+constexpr std::uint8_t audio = 3;
+constexpr std::uint8_t reply = 0x80;
+constexpr std::uint8_t audio_delivery = 0x81;
+constexpr std::uint8_t sender_departed = 0x82;
+constexpr std::size_t sender_id_size = 8;
+constexpr std::size_t max_audio_length = Routing::max_payload_length - sender_id_size;
+
+enum class Status : std::uint8_t {
+	ok = 0,
+	invalid_client = 1,
+	invalid_channel = 2,
+	capacity_reached = 3,
+	not_joined = 4,
+	invalid_payload = 5,
+	unknown_command = 6
+};
+
+struct Delivery {
+	ClientId recipient;
+	Frame frame;
+};
+
+struct Outcome {
+	Status status;
+	std::vector<Delivery> deliveries;
+};
+
+class Processor {
+public:
+	Outcome process(ClientId client, const Frame& frame) {
+		if (client == 0) return {Status::invalid_client, {}};
+		if (frame.type == join) {
+			if (frame.payload.empty() || frame.payload.size() > Routing::max_channel_length)
+				return acknowledge(client, frame.type, Status::invalid_channel);
+			std::string_view channel(reinterpret_cast<const char*>(frame.payload.data()), frame.payload.size());
+			bool same_channel = routing_.in_channel(client, channel);
+			Route previous = routing_.route(client, 1);
+			Status status = convert(routing_.join(client, channel));
+			Outcome outcome = acknowledge(client, frame.type, status);
+			if (status == Status::ok && !same_channel && previous.result == Result::ok)
+				append_departures(outcome, client, previous.recipients);
+			return outcome;
+		}
+		if (frame.type == leave) {
+			if (!frame.payload.empty()) return acknowledge(client, frame.type, Status::invalid_payload);
+			Outcome outcome = disconnect(client);
+			Outcome response = acknowledge(client, frame.type, outcome.status);
+			response.deliveries.insert(response.deliveries.end(), outcome.deliveries.begin(), outcome.deliveries.end());
+			return response;
+		}
+		if (frame.type == audio) {
+			if (frame.payload.empty() || frame.payload.size() > max_audio_length)
+				return acknowledge(client, frame.type, Status::invalid_payload);
+			Route route = routing_.route(client, frame.payload.size());
+			if (route.result != Result::ok) return acknowledge(client, frame.type, convert(route.result));
+			Frame forwarded;
+			forwarded.type = audio_delivery;
+			forwarded.payload.reserve(sender_id_size + frame.payload.size());
+			for (int shift = 56; shift >= 0; shift -= 8)
+				forwarded.payload.push_back(static_cast<std::uint8_t>(client >> shift));
+			forwarded.payload.insert(forwarded.payload.end(), frame.payload.begin(), frame.payload.end());
+			Outcome outcome{Status::ok, {}};
+			outcome.deliveries.reserve(route.recipients.size());
+			for (ClientId recipient : route.recipients) outcome.deliveries.push_back({recipient, forwarded});
+			return outcome;
+		}
+		return acknowledge(client, frame.type, Status::unknown_command);
+	}
+
+	Outcome disconnect(ClientId client) {
+		Route previous = routing_.route(client, 1);
+		Outcome outcome{convert(routing_.leave(client)), {}};
+		if (outcome.status == Status::ok) append_departures(outcome, client, previous.recipients);
+		return outcome;
+	}
+
+private:
+	static void append_departures(Outcome& outcome, ClientId sender, const std::vector<ClientId>& recipients) {
+		Frame notification{sender_departed, {}};
+		for (int shift = 56; shift >= 0; shift -= 8)
+			notification.payload.push_back(static_cast<std::uint8_t>(sender >> shift));
+		for (ClientId recipient : recipients) outcome.deliveries.push_back({recipient, notification});
+	}
+
+	static Status convert(Result result) {
+		switch (result) {
+		case Result::ok: return Status::ok;
+		case Result::invalid_client: return Status::invalid_client;
+		case Result::invalid_channel: return Status::invalid_channel;
+		case Result::capacity_reached: return Status::capacity_reached;
+		case Result::not_joined: return Status::not_joined;
+		case Result::invalid_payload: return Status::invalid_payload;
+		}
+		throw std::logic_error("unexpected routing result");
+	}
+
+	static Outcome acknowledge(ClientId client, std::uint8_t command, Status status) {
+		Frame response{reply, {command, static_cast<std::uint8_t>(status)}};
+		return {status, {{client, std::move(response)}}};
+	}
+
+	Routing routing_;
+};
+
+} // namespace protocol
+} // namespace voice_relay

@@ -1,0 +1,829 @@
+UT4 Vivox ABI investigation - 2026-11-24
+
+Scope and confidence
+--------------------
+These are primarily static observations for the installed x64 binaries, not a
+complete SDK specification. The separately identified offline probe also checks
+a limited set of behaviors against the installed SDK. Offsets are bytes from
+the start of the indicated object. RVA values are relative to the relevant DLL's
+image base. Inferred field names and unspecified message ordering, allocation
+ownership, and callback semantics must not be treated as verified. No game
+installation was changed or game run for this investigation.
+
+Plugin SHA-256: 210C1B130E78AF0FC4B0F59E3108D0204FF47C08DEB2441BFC981B172C7C2158
+SDK SHA-256:    E9922005BC604965CE578FE763066CCD67349AA3085324D3F060E78E343B3228
+SDK file version: 4.9.2.26018
+
+The client plugin import table lists 35 static vivoxsdk_x64.dll imports. A
+dumpbin scan of the five DLLs in its Vivox plugin Binaries\Win64 directory
+found only UE4-Vivox-Win64-Shipping.dll statically importing that SDK.
+
+A subsequent ASCII and UTF-16LE literal-name search across the installation's
+511 DLLs and 6 EXEs also found the dedicated-server plugin and SDK, as well as
+the client plugin, client SDK and previously installed version.dll proxy.
+The server plugin's import table contains the same 35 SDK import names. Its
+SHA-256 is 4396733FAC0D2E18F10D4A7E8556808EAB083F595613A58E92CBBD04755ADB15;
+the server SDK hash matches the client SDK hash above. The server plugin is a
+different binary: its behavior and offsets have not been independently mapped.
+A literal-name search cannot exclude dynamically assembled names, alternate SDK
+paths, delay loading, other file types or processes outside this installation.
+
+Initialization
+--------------
+At plugin RVA 0x18C84, the plugin passes a buffer and size 0x218 to
+vx_get_default_config3, checks for a zero result, changes fields, and calls
+vx_initialize3 with the same buffer and size. Relative to the buffer start,
+it writes a context pointer at +0x180, code pointers at +0x188 and +0x190,
+and 32-bit values at +0x18, +0x198 and +0x1A4. It checks the initialization
+result and proceeds only when zero. One stored code pointer, plugin RVA
+0x1E200, invokes a virtual function with the address of RVA 0x1E220, which
+jumps to the message loop at RVA 0x1ADC0. The pointer stored at +0x188 is
+plugin RVA 0x1E1F0, which jumps to RVA 0x1AC20; that function uses its third
+and fourth register arguments as strings in a formatting/logging path. This
+does not establish its full signature.
+
+SDK initialization copies up to 0x218 bytes of configuration into global
+storage at RVA 0x4DE1C0. At RVA 0xE2B0, when config +0x190 is non-null, it
+registers that pointer and config +0x180 on the object used by vx_get_message;
+RVA 0x124920 stores them at object +0x08 and +0x10 under a lock. Queue insert
+RVA 0x1249D0 appends a message, releases the queue lock, clears the input slot,
+and, when object +0x08 is non-null, calls it with object +0x10 in RCX. This
+is a synchronous call on the queue-insertion path, not evidence that the
+plugin's subsequent message processing runs on the same thread. Plugin RVA
+0x1E200 passes the message-loop entry to a virtual function; its scheduling
+behavior and callback teardown synchronization remain unverified. The SDK
+invocation supports a one-context-argument callback on this path but does not
+prove a complete public prototype, return type, or lifetime contract.
+A no-op initializer is therefore not a demonstrated compatible substitute.
+
+The SDK's vx_get_default_config3 at RVA 0xE340 returns -1 for a null buffer;
+otherwise it initially zeroes the number of bytes provided, then copies at
+most 0x218 bytes of defaults into it and returns zero. The SDK's
+vx_initialize3 at RVA 0xDA40 checks that the first two 32-bit config values
+are 1, that +0x08 is between 1 and 2048 inclusive, and that both +0x0C and
++0x10 are between 1 and 50 inclusive. It also checks that the pointers at
++0x200 and +0x208 are either both null or both non-null. The isolated probe
+confirmed return 0x3F0 for zero in +0x00 or +0x04, the out-of-range values 0
+and 2049 at +0x08, 0 and 51 at +0x0C or +0x10, and either unpaired pointer.
+These checks do not test acceptance at range boundaries or prove every invalid
+input is rejected. Before using the caller-supplied size to limit the config
+copy, the initializer directly reads these fields through +0x20F, so a short
+readable buffer cannot safely be assumed acceptable merely because the copy is
+bounded. The probe always provides a full 0x218-byte buffer; it does not test
+short initialization buffers. These observations are not a full SDK contract.
+
+vx_uninitialize at SDK RVA 0xE5C0 returns 0x3F4 if the SDK is not initialized;
+on its initialized path, it clears two global pointers and calls multiple
+cleanup functions. The uninitialized return was also checked in the isolated
+probe; initialized teardown was not run. Complete pending-message, worker,
+and callback teardown semantics are still unknown.
+
+The client plugin teardown routine at RVA 0x1BC50 checks its object +0x234
+state. When it is 1 or 2, the routine calls RVA 0x14F50, which can clear the
+desired state at +0x12C and invoke reconciliation. On the observed reconciliation
+path with desired state 0, current state 2 and a nonempty stored connector
+string at +0x238, RVA 0x19992 constructs a connector initiate-shutdown request,
+duplicates that string into request +0x30, changes current state to 3, then
+submits through the helper at RVA 0x1DDA0. Additional validity checks precede
+this path. The SDK request constructor at 0xC33F0 allocates 0x40 bytes with
+kind 1 and subtype 2; its registered destructor at 0x8B9D0 independently frees
+non-null +0x20, +0x30 and +0x38 before freeing the request. The registered
+response constructor at 0xC3A70 allocates 0x48 bytes, and its destructor uses
+common response cleanup. A trace of the subtype-2 SDK handler at 0xEB0E0
+shows it invokes the same response initializer used in the connector-create
+path, but does not establish every cancellation or error path.
+
+While current state remains 3, plugin teardown repeatedly drains messages with
+vx_get_message. It dispatches only kind 2, subtype 2 through its response
+dispatcher, destroys every dequeued message including all other kinds, calls
+SleepEx(30, TRUE), and repeats; no timeout appears in this loop. In the
+subtype-2 handler at RVA 0x17810, nonzero response +0x1C takes a diagnostic
+return without the state reset; when +0x1C is zero and desired state +0x12C
+is zero, it resets +0x234 to zero and clears stored identity fields before
+reconciliation. If +0x12C is nonzero it instead reaches reconciliation without
+that reset. Once the loop ends, teardown calls vx_uninitialize and clears plugin
+state. A replacement must account for this drain behavior: missing or failing
+shutdown responses can leave this observed path waiting indefinitely. This is
+static evidence, not proof of complete shutdown behavior or thread safety.
+
+Message loop and common response fields
+---------------------------------------
+Plugin RVA 0x1ADC0 calls vx_get_message with an output pointer. For a non-null
+message it tests the 32-bit value at +0x00: value 2 dispatches through the
+response handler at RVA 0x15480; other values use the event handler at RVA
+0x150A0. The loop calls vx_destroy_message after processing each message and
+then fetches the next one. This describes plugin behavior, not all API ownership
+rules or all required return values.
+
+The SDK vx_get_message implementation at RVA 0xC870 returns 0 after writing
+an obtained message pointer to the output argument. Its empty-queue branch
+returns -1 without writing an output pointer. A null output returns 0x3F0 and
+an uninitialized SDK returns 0x3F4; another check can return -2. The plugin
+initializes its output to null before each call and checks that pointer, not
+the return code.
+
+The response dispatcher reads a 32-bit subtype at +0x18. It routes subtype 1
+to RVA 0x17700; 6 to RVA 0x17BA0; 8 to RVA 0x17A90; and 131 to RVA 0x16BE0.
+SDK vx_get_response_type_string and its static jump table identify these as:
+  1   resp_connector_create
+  6   resp_sessiongroup_create
+  8   resp_sessiongroup_add_session
+  131 resp_account_anonymous_login
+
+At SDK RVA 0x5ADA0 a common response constructor allocates and initially zeroes
+the requested size, sets +0x00 to 2 and +0x18 to the subtype, and writes the
+same 64-bit time-derived value at +0x08 and +0x10. The common request constructor
+at 0x5AE70 similarly sets both fields and also writes a 32-bit global value at
++0x04. Both call GetSystemTimeAsFileTime and transform its result; these values
+must not be assumed zero simply because the allocation is initially cleared.
+For seven request and six event constructors, the offline probe observed equal
++0x08 and +0x10 values within five minutes of the current FILETIME divided by
+10,000 (milliseconds since the Windows epoch). The separate response probe
+also checked the same fields for the seven response constructors listed in its
+section below. These observations do not establish later timestamp updates or
+prove the plugin needs these fields. The following registered response
+constructors pass these sizes:
+  connector create:        0x50 bytes (SDK RVA 0xA7BB0)
+  session-group create:    0x48 bytes (SDK RVA 0xDBCD0)
+  session-group add:       0x48 bytes (SDK RVA 0xD06E0)
+  anonymous login:         0x68 bytes (SDK RVA 0x6ECE0)
+The login constructor additionally initializes a pointer at response +0x50.
+Its semantic meaning is not established; the login response destructor frees it
+when non-null, along with +0x40, +0x58 and +0x60 (SDK RVA 0x6ED20).
+
+Response +0x1C and +0x20 are read as 32-bit values in multiple handlers.
+Several branches treat +0x1C == 0 as success and +0x1C == 1 as failure,
+passing +0x20 to an error callback on a failure path. Do not write pointers
+into these fields. More cases and exact documented names remain to be checked.
+
+Request construction and response cleanup
+-----------------------------------------
+The common SDK request constructor at RVA 0x5AE70 allocates and initially
+zeroes the requested size, sets the 32-bit message kind at +0x00 to 1 and
+subtype at +0x18, and initializes header fields as described above.
+The following registered request constructors supply these sizes:
+  connector create:        0xB8 bytes (SDK RVA 0xA5BE0)
+  anonymous login:         0x90 bytes (SDK RVA 0x6D320)
+  session-group create:    0x60 bytes (SDK RVA 0xDAD70)
+  session-group add:       0x78 bytes (SDK RVA 0xCEE80)
+Some request constructors also initialize subtype-specific fields and allocate
+strings. Allocation size alone is insufficient to reproduce their behavior.
+
+The offline probe also called each of the 19 other request constructors in the
+client's static import table, checked kind 1 and rejection while uninitialized,
+and destroyed each default request. It observed these subtype numbers:
+  account_logout 4; sessiongroup_remove_session 9;
+  sessiongroup_set_tx_session 13; sessiongroup_set_tx_all_sessions 14;
+  sessiongroup_set_tx_no_session 15; session_media_connect 18;
+  session_media_disconnect 19; session_set_local_speaker_volume 23;
+  session_set_participant_volume_for_me 26;
+  session_set_participant_mute_for_me 27; connector_mute_local_mic 61;
+  connector_mute_local_speaker 62; connector_set_local_mic_volume 63;
+  connector_set_local_speaker_volume 64; aux_set_render_device 89;
+  aux_set_capture_device 90; session_text_connect 114;
+  session_text_disconnect 115; account_control_communications 136.
+The SDK's vx_get_request_type_string returns the corresponding req_ name for
+all of these except subtype 136, where it returned an empty string. These
+observations do not supply allocation sizes, payload layouts, accepted-request
+behavior, or response semantics for those other types.
+
+SDK vx_issue_request and vx_issue_request3 enter a common implementation at
+RVA 0xC930 with different flags. The latter passes its second argument through
+as an optional pointer to a 32-bit output. The common path rejects a null
+request, a message kind other than 1, and a subtype outside 1 through 136;
+it returns 0x3F0 for each of those cases. After validation, vx_issue_request3
+returns 0x3F4 if the SDK is uninitialized; vx_issue_request instead attempts
+initialization. On the accepted path it passes a wrapper containing the
+submitted request pointer into another routine, updates a global submitted
+count, writes submitted-minus-dequeued-response count to the optional output
+if non-null, and returns zero. The SDK increments the response count when
+vx_get_message dequeues a message of kind 2. Queue behavior and concurrency
+details are not fully established.
+
+On the ordinary connector-create processing path, the wrapper is cloned by RVA
+0xE8A00: it allocates a new 0x10-byte wrapper but copies the original request
+pointer unchanged. The wrapper's virtual method at RVA 0xE8A50 passes that
+pointer into RVA 0xEAA80. This routine either places the same pointer in an
+internal collection or passes it to the subtype dispatcher at RVA 0xEAEF0.
+The dispatch table maps subtype 1 to RVA 0xEB0A0; that handler passes the
+request into RVA 0x11F290, which calls RVA 0xE7F40. There, the SDK creates a
+response using the request's subtype and writes the exact request pointer to
+response +0x30 (RVA 0xE7FA0). Thus this is pointer identity, not a copied
+request, on that traced path. The table also maps anonymous-login (131), group
+create (6) and group add (8) to RVAs 0xEB1A0, 0xEB260 and 0xEB320; each calls
+the same RVA 0x11F290 initializer with its incoming request pointer before
+calling its subtype-specific handler. The response cleanup described below
+destroys the nested request. This does not establish how cancellation,
+shutdown, allocation failure, or every other request path handles ownership;
+callers must not infer that a failed submission transferred ownership.
+
+The plugin's group-create setup at RVA 0x1B81A places strings in the request
+at +0x20, +0x30 and +0x58, and submits it through vx_issue_request3 with a
+pointer to a zero-initialized 32-bit local. A value greater than 10 causes a
+plugin diagnostic message. The other caller at RVA 0x1DDA0 similarly checks
+that output after a submission.
+
+SDK vx_destroy_message at RVA 0xEDB0 sends kinds 1 and 2 through the registered
+type-based destructor dispatcher; other kinds take a separate destruction
+path. The connector response destructor at RVA 0xA7BE0 frees non-null pointers
+at response +0x48 and +0x40, then calls common cleanup at RVA 0x5B470. That
+common cleanup invokes the type-based destructor on the object at response
++0x30, frees non-null pointers at +0x28 and +0x38, then frees the response.
+The dispatcher derives its lookup key from the nested object's kind at +0x00
+and subtype at +0x18 (RVA 0xDC4E0). This confirms that +0x30 is treated as an
+owned typed message during cleanup. The response initializer above stores the
+submitted request itself, not a copy; other lifetimes, allocator compatibility
+and behavior on submission failure still require investigation.
+
+The subtype-specific request destructors independently free each non-null
+pointer in these fields and then free the request itself:
+  connector create (SDK 0xA5CF0): +0x20, +0x30, +0x38, +0x50, +0x58,
+    +0x60, +0x70, +0x88, +0x90, +0x98, +0xA8
+  anonymous login (SDK 0x6D3C0): +0x20, +0x30, +0x38, +0x50, +0x58,
+    +0x60, +0x68, +0x78, +0x80, +0x88
+  group create (SDK 0xDADD0): +0x20, +0x30, +0x40, +0x48, +0x50, +0x58
+  group add (SDK 0xCEF00): +0x20, +0x30, +0x38, +0x40, +0x48, +0x68, +0x70
+  account logout (SDK 0x8B9D0): +0x20, +0x30, +0x38
+  group remove session (SDK 0x60300 -> 0x5D180): +0x20, +0x30, +0x38
+  transmit one session (SDK 0x89180 -> 0x5D180): +0x20, +0x30, +0x38
+  transmit all (SDK 0x6BE90): +0x20, +0x30
+  transmit none (SDK 0x8F620): +0x20, +0x30
+Transmit-one's request constructor at 0xB21E0 allocates 0x40 bytes;
+transmit-all at 0x88AC0 and transmit-none at 0xA4EF0 allocate 0x38 bytes.
+All three register the common 0x40-byte response constructor at 0x5F8A0 and
+common response destructor via 0x5F8F0.
+The logout and group-remove request constructors at SDK RVAs 0x9B360 and
+0xDBD00 each call the common request allocator with size 0x40. Both request
+factories register response constructor RVA 0x5F8A0, which allocates 0x40
+bytes and uses the supplied response subtype; their registered response
+destructor at RVA 0x5F8F0 jumps to common response cleanup.
+The group-create and group-add response factories both register the destructor
+at SDK RVA 0xB0E50; it frees non-null response +0x40 and then calls the common
+response cleanup. These are destructor observations, not proof that all fields
+are initialized or populated in every path. Independently freed pointers cannot
+alias the same allocation when the original SDK destructor is used.
+
+Connector create
+----------------
+The plugin request setup at RVA 0x1982E calls the SDK connector-create request
+constructor, writes string pointers to request offsets +0x20, +0x38, +0x70
+and +0xA8, and a 32-bit value at +0x68. Their exact SDK names are not yet
+verified.
+
+Response handler RVA 0x17700 loads a pointer from response +0x30, then loads a
+string pointer from that object's +0x38 and passes it to the parser at RVA
+0x10930. The parser recognizes the prefixes https://, sip:, and http://. The
+handler compares the parsed value against plugin state and consults response
++0x1C and +0x20. On the SDK connector processing path traced above, response
++0x30 points to the original request and is destroyed with the response.
+
+More specifically, if the parsed request +0x38 value matches the plugin's
+stored value at object +0x130 and response +0x1C is zero, the handler sets
+object +0x234 to 2. Separately, when object +0x12C is 2 and its values at
++0x28 and +0x130 compare equal, response +0x1C == 1 clears those state fields
+and calls a failure callback with response +0x20; any other value follows a
+different callback branch. The handler then calls RVA 0x19720 to reconcile
+state. This handler does not itself read response +0x40 or +0x48; that is not
+proof these fields are dispensable to other code or consumers. Status values
+other than 0 and 1 have not been characterized.
+
+In reconciliation RVA 0x19720, if object +0x12C and +0x234 are both 2 and
+the values at +0x28 and +0x130 compare equal, the plugin traverses its account
+collection and calls RVA 0x1A5D0 for each account (RVA 0x199C8-0x19A75).
+This shows how the connector state can enable account continuation; it does not
+establish that no other path can call the account routine.
+
+Anonymous login
+---------------
+Plugin RVA 0x1A636 creates an anonymous-login request, writes pointers at
++0x20, +0x30, +0x38, +0x78, +0x80 and +0x88, and 32-bit values at +0x40,
++0x44 and +0x70. Account continuation RVA 0x1A5D0 starts this request when
+account +0xD0 is 0 and +0xA8 is 2, copies request +0x78 into account +0x68,
+sets +0xD0 to 1, and submits via vx_issue_request3. When +0xA8 and +0xD0
+are both 2, continuation enters a separate later path that reaches group setup.
+
+The subtype-131 response handler at RVA 0x16BE0 reads response +0x30 as a
+pointer and then reads that object's +0x78 string to locate the account. The
+subhandler at RVA 0x186D0 compares the same string, checks the plugin's login
+state, and branches on response +0x1C, forwarding +0x20 on a failure path.
+More specifically, it compares request +0x78 to the account string at +0x68,
+requires account +0xD0 == 1, and, if account +0xA8 == 2, treats response
++0x1C == 1 as failure: it clears both state fields and passes +0x20 to a
+virtual callback. Any other status in that branch sets +0xD0 to 2 and calls a
+different virtual callback. It then invokes RVA 0x1A5D0. These are observed
+branches, not proof that arbitrary non-1 statuses are valid success codes.
+
+When account +0xD0 is 1 or 2 and desired state +0xA8 is 0, continuation
+RVA 0x1A738 creates a subtype-4 account-logout request, duplicates account
++0x68 into request +0x30, changes +0xD0 to 3, and submits the request. The
+response dispatcher routes subtype 4 to RVA 0x16C90; it follows response
++0x30 to request +0x30 to look up an account, then calls RVA 0x189A0 if found.
+That subhandler compares request +0x30 against account +0x68 and requires
++D0 == 3. If desired state +0xA8 is 0 and response +0x1C == 1, it restores
++D0 and +0xA8 to 2 and forwards +0x20 to a callback; otherwise, in that desired
+state, it sets +0xD0 to 0, calls group cleanup and invokes a different callback.
+Group cleanup RVA 0x14A70 clears two group strings, traverses the session tree
+at group +0x298 and destroys each non-null session object through RVA 0x14130,
+then releases the tree nodes and resets its root links and count. This explains
+one bulk session-removal path on logout; it does not establish how an individual
+successful group-remove operation completes. It then continues account
+w
+string therefore cannot be assumed harmless. These are specific client-plugin
+paths, not a complete logout protocol.
+
+Session-group creation and joining
+----------------------------------
+The session-group-create response handler at RVA 0x17BA0 follows response
++0x30, then reads the pointed object's +0x30 string to find an account. Its
+subhandler at RVA 0x18B90 reads response +0x1C and, on the zero branch,
+compares the string at response +0x40 with plugin state using RVA 0x1CF10.
+That comparison routine immediately reads the first byte of its second
+argument, so a null response +0x40 would fault on this path. A mismatch goes
+to a diagnostic callback; a match returns. On the group-create path reached
+from plugin RVA 0x1AB41, the plugin passes the embedded group at account
++0x120 through RVA 0x19D80 to RVA 0x1B730. The latter generates a string at
+RVA 0x1B848, assigns one allocation to request +0x20 and a duplicate to
+request +0x58, and copies the +0x58 string into the group object's initial
+string at RVA 0x1B882 before submission. Thus on this path the string compared
+by RVA 0x18B90 at account +0x120 was initialized from request +0x58. The
+literal generated value is not fixed; a response echoing that request string
+would match this particular comparison if the state has not changed.
+
+On an SDK group-create path, RVA 0xF4C68 passes request +0x58 through helper
+0x15BDE0, which initializes an internal string from the NUL-terminated input;
+the result is passed to helper 0x144030 at RVA 0xF4CC6. On the zero-status,
+non-null-result branch, the latter returns an internal object. RVA 0xF4D94
+obtains that object's +0x20 string pointer, and helper 0x1E5380 allocates and
+copies it including the terminator before the result is written at response
++0x40 (RVA 0xF4DB1). The transformation inside group creation and SDK behavior
+on allocation failure remain unverified; this is not yet proof that the SDK
+always echoes request +0x58 or that this alone completes group creation.
+
+The session-add request setup at RVA 0x19438 writes string pointers at +0x20,
++0x30, +0x38, +0x68 and optionally +0x70; it writes 32-bit flag-derived
+values at +0x50 and +0x5C. It copies request +0x68 into the session object's
+string at +0x158, sets the 32-bit session state at +0x14 to 1, and submits the
+request at RVA 0x19506. Lookup routine RVA 0x15750 rejects null or empty input,
+then compares its input with the stored string at session +0x158. The event
+handlers described below pass event +0x30 to that lookup. Thus, on this traced
+path, an event with the session string corresponding to request +0x68 can
+locate the pending session; a later participant-added event can change +0x14
+from 1 to 2 under the additional conditions described below. This does not
+establish sufficient event ordering or prove that this state alone means the
+whole join is complete.
+
+The subtype-8 response handler at RVA 0x17A90 follows response +0x30, then
+reads the pointed object's +0x30 to identify the relevant group. The
+subhandler at RVA 0x18110 reads the same pointed object's +0x68 string to find
+the pending session. If response +0x1C == 1 and session state +0x10 == 2,
+it passes response +0x20 to a virtual callback and removes and destroys the
+session. Other values bypass that failure branch; this particular subhandler
+contains no corresponding success-state update. Other handlers and events
+must be traced before deciding what completes a join.
+
+For subtype 9 (group remove session), dispatcher RVA 0x17C10 returns directly
+when response +0x1C is nonzero. On the zero branch it follows response +0x30
+to request +0x38 to look up the account/group, then calls RVA 0x18210. That
+subhandler follows the same request to +0x30 for session lookup. Its state
+removal branch checks response +0x1C == 1 and session +0x10 == 2, invokes a
+callback with response +0x20, and removes and destroys the session. Since the
+outer handler only invokes it for +0x1C == 0, that removal branch is not
+reachable through this dispatch path without intervening mutation or another
+caller. Do not assume a successful removal response alone clears the session;
+other events and paths remain to be examined.
+
+Group reconciliation at RVA 0x19D80 walks its session tree and classifies
+sessions with (+0x10, +0x14) equal to (0, 2), (2, 0), or (2, 2), and also
+records whether any session has +0x14 == 1. When none has +0x14 == 1 and the
+(2, 0) set is nonempty, it invokes session reconciliation RVA 0x192B0 for one
+of those sessions and skips the other sets on that pass. Otherwise it processes
+the (0, 2) set and, under additional conditions, the (2, 0) set. Within
+0x192B0, when session +0x10 == 0 and +0x14 is 1 or 2, the plugin constructs a
+subtype-9 remove-session request, duplicates session +0x158 into request +0x30
+and the supplied group string into +0x38, changes session +0x14 to 3, and
+submits it. These are control-flow observations, not proof of global event
+ordering or of which subsequent message removes the session. In particular,
+the media handler's +0x14 reset to 0 and participant-tree cleanup are distinct
+from removing the session from the group.
+
+Other response dispatch
+-----------------------
+The response dispatcher jump tables at plugin RVAs 0x15624 and 0x155B4 map
+subtypes 18, 19, 61, 62, 114, and 115 directly to a return instruction at
+RVA 0x155B1 in this build. Subtype 136 routes to RVA 0x16C20, which follows
+response +0x30 to request +0x30 for account lookup, delegates to RVA 0x187C0
+if found, and then calls reconciliation. Other imported request subtypes have
+individual handlers: 13/14/15 route to RVAs 0x17D70/0x17C90/0x17D00;
+23/26/27 to 0x17930/0x17A20/0x179B0; 63/64 to 0x178B0/0x178F0; and 89/90
+to 0x17550/0x17450. Those handler mappings do not imply their payloads or
+behavior are interchangeable. A direct return describes only this dispatch
+branch, not queue ownership, other consumers, or media/text completion events.
+
+For those six ignored responses, SDK registration uses the common 0x40-byte
+response constructor and destructor. Requests 18, 19, 61, 62, 114 and 115
+allocate 0x60, 0x48, 0x40, 0x40, 0x40 and 0x40 bytes respectively. Their
+request destructors independently free +0x20, +0x30 and +0x38 for 18, 19,
+114 and 115; subtype 18 additionally frees +0x48 and +0x50. Subtypes 61 and
+62 independently free +0x20 and +0x30. The subtype-18 constructor sets the
+32-bit fields +0x58 and +0x5C to 0 and 0xFFFFFFFF, respectively. All six
+response cases returned normally in the isolated ownership probe with distinct
+SDK allocations. This does not demonstrate that their events can be omitted,
+that the probe payloads can be submitted, or that memory is leak-free.
+
+The subtype-136 request constructor at SDK RVA 0xDD360 allocates 0x48 bytes;
+its destructor at 0xDD3C0 independently frees request +0x20, +0x30 and +0x40.
+The response constructor at 0xDED00 allocates 0x48 bytes; destructor 0xB0E50
+frees response +0x40 before common response cleanup. A probe with independently
+allocated strings at those offsets returned normally on destruction. The plugin
+subhandler at 0x187C0 branches on response +0x1C and, on zero, reads request
++0x38 and uses request +0x40 on branches for values 0 and 1. This is not a
+complete mapping of communication-control semantics or proof the synthetic
+string is a valid request for plugin dispatch.
+
+Transmit-all (14) and transmit-none (15) handlers follow response +0x30 to
+request +0x30 for a group lookup, then call subhandlers 0x8310 and 0x83E0.
+On response +0x1C == 0 they reset the group identity at +0x80, set its
+32-bit mode at +0x184 to 1 or 2 respectively, and invoke distinct callbacks.
+On nonzero status, if desired mode +0x28C equals the requested mode, they
+restore it from +0x184 and call an error callback with response +0x20. Both
+paths clear the byte at group +0x290 and run group reconciliation. For subtype
+13, plugin RVA 0x1B8E0 duplicates the selected session's +0x158 string into
+request +0x30. Response handler 0x17D70 passes that string to RVA 0x15B70,
+which searches each account's group for a matching session and returns the
+account, not a group-name lookup. Subhandler 0x184B0 searches that account's
+group for the same session string. If found, zero response +0x1C copies the
+session identity to group +0x80, sets group mode +0x184 to 0, and calls the
+success callback; nonzero status can restore desired mode from current mode and
+calls an error callback with +0x20. Both status paths clear group +0x290 and
+invoke group reconciliation; a missing session takes a diagnostic return before
+those updates. These observations show why correct response routing and
+retained request fields matter for transmit state; they do not specify audio
+routing or full concurrency behavior.
+
+Audio control responses
+-----------------------
+The SDK factories for session speaker volume (23), participant volume (26),
+participant mute (27), and connector mic/speaker volume (63/64) register the
+common 0x40-byte response constructor at SDK RVA 0x5F8A0 and destructor at
+0x5F8F0. Their request constructors allocate respectively 0x40, 0x48, 0x48,
+0x40 and 0x40 bytes. The SDK request destructors independently free +0x20 and
++0x30 for 23, 63 and 64; subtypes 26 and 27 also free +0x38. Subtype 27's
+constructor initializes the 32-bit field +0x44 to 1. Its meaning is unknown.
+
+Plugin handlers for 63 and 64 log nonzero response +0x1C, clear distinct
+plugin bytes +0x458 and +0x459 respectively regardless of status, then run
+reconciliation. For subtype 23, a response with nonzero +0x1C and +0x20 equal
+to 0x3E9 returns before the session lookup and reconciliation. Other statuses
+use the retained request +0x30 to look up the session. For a found session,
+subhandler 0x16780 reads the request's 32-bit +0x38: a zero status copies it to
+session +0x20 and calls a success callback; a nonzero status conditionally
+restores desired +0x24 from +0x20 and calls an error callback with +0x20 from
+the response. Both paths clear session byte +0x28 and continue reconciliation.
+
+For participant mute (27) and volume (26), outer handlers locate the session
+using request +0x30; their subhandlers parse request +0x38 to look up the
+participant and read the 32-bit requested value at +0x40. Subtype 27 passes
++0x38 directly to the parser without a null check; subtype 26 checks for null
+first. For a found participant, mute success stores a boolean at +0x11C; failure
+can restore desired byte +0x124 from +0x11C. Volume success stores the value at
++0x118; failure can restore desired +0x120 from +0x118. Each calls the relevant
+success or failure callback, then clears the participant's pending byte: +0x126
+for mute, +0x125 for volume. Both then call participant reconciliation at RVA
+0x1A450. Missing participant paths instead report a diagnostic. These are static
+client traces, not evidence of actual media changes, complete ordering or safe
+behavior for a removed participant. An empty response without the original
+request cannot satisfy these handlers.
+
+Device enumeration
+------------------
+The SDK's render and capture device request constructors register request
+subtypes 87 (0x57) and 88 (0x58), respectively. Their request constructors at
+SDK RVAs 0xACEA0 and 0xA9C70 call the common constructor with size 0x30.
+Plugin response dispatch maps these subtypes to handler RVAs 0x17090 (render)
+and 0x16CD0 (capture). Both handlers check the 32-bit response field +0x20;
+when nonzero they branch away from the enumeration loop. They do not test
+response +0x1C in the observed handlers.
+
+When +0x20 is zero, they treat response +0x40 as a signed 32-bit count. A
+nonpositive count bypasses the array load, so a zero count with +0x48 null is
+safe for the array loop only. For a positive count they read an array of
+8-byte pointers from response +0x48, dereference each pointer, test the 32-bit
+device field +0x10, and use the pointers at device +0x00 and +0x08 when
++0x10 is zero. Helper RVA 0x14910 scans the second pointer as a NUL-terminated
+string without a null check. Positive counts therefore require a readable array
+and readable device objects with valid strings on the processed branch.
+
+Important: after the array loop, even when the count is zero, both successful
+handlers unconditionally dereference response +0x60 and pass the two pointers
+at that object's +0x00 and +0x08 to the same helper (plugin RVAs 0x16E13 and
+0x171D3). A null +0x60, or null +0x08 string, would fault on this path. An
+empty list with a null array is therefore not a sufficient success response.
+Helper 0x14910 uses the +0x08 string's byte length when calling the converter
+at 0x14C90 on both +0x08 and +0x00. The converter skips a null +0x00, but for
+a nonempty +0x00 and nonzero length it passes that same length to conversion;
+the +0x00 buffer must be readable for that many bytes on this path. The strings'
+semantic names and whether the shared length is intentional remain unknown.
+
+SDK factory registration at 0x9100 and 0x9220 identifies the kind-2 response
+constructors at 0xAE210 (render) and 0xAB6D0 (capture). Both call the common
+response allocator with size 0x68. Their shared destructor at 0xAB700 frees
+non-null entries of the +0x48 pointer array and then the array when the signed
++0x40 count is positive; it separately destroys non-null device objects at
++0x50, +0x58 and +0x60 before common response cleanup. A non-null +0x48 with a
+nonpositive count bypasses the array-free branch. The device destructor at SDK
+RVA 0x1FE0 independently frees non-null pointers at device +0x00 and +0x08,
+then releases the 0x18-byte device object. Sharing any of these independently
+destroyed objects or pointers would risk double-free under this SDK cleanup.
+These observations are not a complete ownership contract: allocator compatibility
+and all failure paths require further checking.
+
+Device selection
+----------------
+The SDK's set-render (89) and set-capture (90) request constructors at RVAs
+0xCDB60 and 0x89940 allocate 0x38 bytes and initialize request +0x30 to null.
+Their destructors, RVAs 0x63EF0 and 0x6BE90 respectively, independently free
+request pointers +0x20 and +0x30. Both subtype registrations use the common
+0x40-byte response constructor at RVA 0x5F8A0 and destructor at 0x5F8F0. The
+probe attached requests with distinct SDK-allocated strings at those offsets
+and destroyed the responses without a crash. This does not establish accepted
+request behavior, actual device selection, or leak freedom.
+
+Plugin response handlers 0x17550 (render) and 0x17450 (capture) follow response
++0x30 to the request, then unconditionally read request +0x28 as a pointer to a
+plugin-side object and read its 32-bit +0x40 field. On response +0x1C == 0 they
+copy that object to plugin state and copy its +0x40 value, conditionally invoke
+a success callback when the value is not 1, reconcile, then destroy and free
+the object. On nonzero status with object +0x40 != 1, they copy the prior state
+to the desired state, invoke an error callback with response +0x20, reconcile,
+and destroy/free the object. For nonzero status with object +0x40 == 1, they
+log a diagnostic and return before the observed reconciliation and object
+cleanup. The SDK request destructors listed above do not free request +0x28.
+This static trace makes a manually attached request with null +0x28 unsuitable
+for dispatch to these handlers; it does not prove that the probe's non-dispatched
+request models a real accepted request or that other paths release the object.
+
+Plugin reconciliation at RVA 0x19720 constructs these requests when the
+corresponding selected and desired device state differ. At RVAs 0x19AA4
+(capture) and 0x19B97 (render), it calls the respective SDK request factory,
+allocates a 0x48-byte plugin object, copy-constructs it from the desired state,
+copies the 32-bit field at +0x40, and stores the object at request +0x28. It
+converts the desired state to a string, duplicates that string with vx_strdup,
+and stores it at request +0x30, then calls vx_issue_request3. Following the
+call, the observed path copies the desired device state into the corresponding
+current state. Allocation failure can leave +0x28 null; the observed response
+handlers do not check it before dereferencing. The call site's subsequent
+branch examines the output count, not the issue function's return value; these
+observations do not establish ownership or cleanup on failed submission.
+
+Events
+------
+The plugin event dispatcher reads the subtype at +0x18. The SDK's static
+vx_get_event_type_string table names plugin-handled subtypes as follows:
+  2  evt_account_login_state_change
+  20 evt_media_stream_updated
+  21 evt_text_stream_updated
+  26 evt_participant_added
+  27 evt_participant_removed
+  28 evt_participant_updated
+  33 evt_media_completion
+  41 evt_audio_device_hot_swap
+
+For subtype 2, the dispatch branch at plugin RVA 0x150D7 reads an event +0x30
+string and tail-calls the account lookup routine at RVA 0x15920; the caller at
+RVA 0x1ADC0 ignores its return value. No additional event-specific state change
+is visible on this dispatch branch. This does not establish that the event can
+be omitted in other SDK consumers or that event ordering is irrelevant.
+
+For audio-device hot-swap subtype 41, the plugin jump tables route to handler
+RVA 0x14FD0, which reads a 32-bit value at event +0x28. Values 0, 3 and 4
+cause it to construct and submit both capture and render device-enumeration
+requests; value 1 submits only a render enumeration request and value 2 only
+a capture enumeration request. Other values return without these requests.
+The handler checks the issue output count for a diagnostic but does not check
+the issue function's return in the traced path. The meanings of these numeric
+values and the complete event layout or ordering have not been established.
+A replacement must handle the resulting enumeration requests as well as any
+hot-swap events it emits; this static trace does not show real hardware behavior.
+
+The SDK constructors for these event types set message kind 3 at +0x00 and
+subtype at +0x18. Their observed allocation sizes are:
+  account-login-state (2):    0x58 bytes (SDK RVA 0x5D8D0)
+  media-stream-updated (20):  0x68 bytes (SDK RVA 0x5DD50)
+  text-stream-updated (21):   0x50 bytes (SDK RVA 0x5DE10)
+  participant-added (26):     0x88 bytes (SDK RVA 0x5E440)
+  participant-removed (27):   0x68 bytes (SDK RVA 0x5E500)
+  participant-updated (28):   0x98 bytes (SDK RVA 0x5E5C0)
+  media-completion (33):      0x38 bytes (SDK RVA 0x5E680)
+  audio-device-hot-swap (41): 0x38 bytes (SDK RVA 0x5D800)
+These sizes and constructor defaults describe this SDK build, not a complete
+field or ownership specification. In particular the media-stream constructor
+sets its 32-bit field at +0x48 to 1 after the base allocation.
+
+The SDK event destruction dispatcher at RVA 0x82BE0 selects destructors by
+subtype. For subtypes 20, 21, 26, 27 and 28, the subtype-specific destructors
+finish by calling the common cleanup at RVA 0x5D770. That cleanup frees each
+non-null pointer at +0x30, +0x28 and +0x20, then frees the event itself, using
+an installed deallocator if present or the SDK default otherwise. The selected
+destructors additionally free these non-null pointer fields:
+  media-stream-updated:  +0x40, +0x50, +0x58; +0x60 is a nested object
+  text-stream-updated:   +0x48
+  participant-added:     +0x38, +0x40, +0x48, +0x58, +0x68, +0x70, +0x78
+  participant-removed:   +0x38, +0x40, +0x50, +0x58
+  participant-updated:   +0x38, +0x70, +0x80, +0x88
+For account-login-state (2), a different destructor at SDK RVA 0x5C040
+independently frees non-null pointers at +0x20, +0x30, +0x40 and +0x48, then
+the event itself. For media-stream-updated, the destructor also frees non-null
+pointers at nested object +0x38 and +0x48 before freeing the object at event
++0x60. These are observed destruction rules, not confirmed semantic names. In
+particular, fields freed independently cannot safely alias the same allocation
+under this cleanup. The subtype-41 destructor at SDK RVA 0x5D0D0 frees event
++0x20, and, when event +0x30 is non-null, independently frees nested pointers
++0x00 and +0x08 before calling a separate sized deallocation routine for the
+nested object. The probe leaves this nested pointer null; its compatible
+allocation source and full layout are not established.
+A replacement's allocator and destroy routine must agree on their ownership.
+
+For media-stream-updated (20), plugin RVA 0x15270 uses a pointer at event
++0x28 for group lookup; RVA 0x163D0 uses event +0x30 for session lookup. If
+the session is found and 32-bit +0x48 is 1 while +0x38 is nonzero, it clears
+internal state at session +0x10 and +0x14, conditionally runs a helper if
++0x14 changed, and passes the +0x38 value to a virtual callback. Otherwise,
+when +0x48 is 7, or is 1 with +0x38 zero, it passes non-null event +0x60 to a
+second virtual callback. For +0x48 == 1 it also clears session +0x14 when
+necessary. The helper called when +0x14 changes to zero is RVA 0x14BA0: it
+traverses the tree rooted at session +0x00, releases each stored node value
+and tree node, resets the tree links and sets its count at session +0x08 to
+zero. The participant-add and participant-remove handlers search the same tree
+by parsed identifier, so this media transition clears their tracked participant
+state. It is not evidence that the session itself is removed. After the media
+handler returns, its caller invokes account continuation RVA 0x1A5D0. These are
+static traces, not proof of actual event ordering; the SDK meanings of the
+values and nested data are not yet known.
+
+For text-stream-updated (21), plugin RVA 0x153E0 looks up a group using event
++0x28 and a session using +0x30. If both are found, +0x3C == 1 sets mask 0x2
+in an internal session flags field; values 0 or 3 clear it. The function then
+invokes plugin RVA 0x1A5D0. These values' SDK names are not established.
+
+For participant-added (26), plugin RVAs 0x152F0 and 0x16510 locate a group
+using event +0x28 and a session using +0x30. RVA 0x15E80 parses event +0x38
+and uses it to find or create participant state. The remove and update handlers
+also pass +0x38 to parser RVA 0x10930. The parser calls strstr on that pointer
+without a preceding null check and recognizes only case-sensitive prefixes
+"https://", "sip:", and "http://" (type values 1, 2 and 0 respectively).
+For a recognized prefix it scans the entire NUL-terminated input and copies
+it only when shorter than 255 bytes; otherwise it marks the parsed value invalid.
+An unrecognized prefix produces an invalid type and empty stored string; this
+handler then proceeds to lookup without an explicit validity check. Its tree
+comparison at RVA 0x10AF0 compares stored bytes, not the type field. Thus
+synthetic participant identifiers must be readable, terminated, suitably short
+and consistently formatted; these observations do not establish which URI
+forms a real service accepts or that a parser-valid value is sufficient to join.
+With a valid participant object,
+if the 32-bit event field +0x80 is nonzero and the session's 32-bit state at
++0x14 is 1, it changes that state to 2 and calls a virtual function at vtable
++0x58. A nonzero +0x80 when the state differs from 1 takes a diagnostic path
+and rechecks the state; zero skips this transition. The participant callback at
+vtable +0x80 receives a boolean derived from the same field. RVA 0x16510 then
+calls account continuation RVA 0x1A5D0. These observed transitions do not prove
+the field's semantic name, that the callback alone means a complete join, or
+that this event is the only way to reach state 2. For participant-removed (27),
+RVAs 0x1510C and 0x16580 use +0x28 and +0x30 in the same respective lookups.
+RVA 0x160D0
+parses +0x38, finds existing participant state, passes the 32-bit +0x48 value
+and a boolean derived from +0x60 to a virtual callback, and removes that
+participant state. If no matching state exists, that path is skipped.
+
+Participant-updated (28) uses +0x28 and +0x30 for group and session lookup;
+RVA 0x16200 ultimately reads a string pointer at +0x38, 32-bit values at
++0x40, +0x44, +0x58 and +0x90, and an 8-byte floating-point value at +0x50.
+The add and remove handlers demonstrate plugin-side state dependencies but do
+not prove network event ordering. Exact field names and additional payload
+fields remain to be mapped.
+
+For media-completion (33), RVA 0x151D0 looks up a group using a nonempty
++0x28 string and passes the event to RVA 0x164C0, which tests +0x30 against 3.
+If +0x28 is null or empty, it instead tests +0x30 against 2 and conditionally
+changes plugin state and invokes a virtual callback. The semantic names of
+these values are unknown.
+
+Prior experiment warning
+------------------------
+src\hooks.cpp pGetMsg writes pointer-sized values from response +0x20 through
++0x78 in the connector-create path. The SDK allocates only 0x50 bytes for that
+response: writes beginning at +0x50 are out of bounds, and earlier writes
+corrupt fields which the plugin reads as 32-bit integers or nested pointers.
+The same probe attempts to dump 320 bytes from the 0x50-byte response. Existing
+logs show response serialization faulting and a later game access violation.
+These observations do not prove the sole cause of the crash.
+
+The deployed Engine\Binaries\Win64\version.dll previously had SHA-256
+D96EE7C94B78E4BAFAF063E4C24B2A075F2957B82A78366F699DCFE869842FD1, matching
+build\version.dll, and was seen in the installation-wide scan. A subsequent
+read-only check found the deployed file absent. This investigation did not
+remove or restore it; the cause of the change is unknown. The existing go.cmd
+deploys and runs the experimental proxy; do not use it as an ABI verification
+harness. The Visual Studio project also deploys the proxy and rotates a log in
+its post-build step; do not use a normal solution build as an isolated check.
+
+Offline SDK probe
+-----------------
+abi-tests\offline_sdk_probe.cpp is a standalone x64 executable that holds the
+supplied SDK file open against writes and verifies the SHA-256 above before
+loading it, using the shared abi-tests\sdk_fingerprint.h. It invokes
+initialization only with deliberately invalid configurations, all rejected for
+the tested SDK build, and does not submit an accepted request. It rejects a
+nonmatching DLL before loading it. Built with MSVC /W4 /WX /EHsc /std:c++17 and run
+against the SDK hash above, it passed checks for default-config buffer lengths
+and guard bytes, null config, the initialization rejection cases listed above,
+uninitialized dequeue, null/invalid request rejection and unchanged output
+counts, and uninitialized vx_uninitialize. It also checked the message kind and
+subtype of the connector-create, connector-shutdown, anonymous-login,
+group-create, group-add, render-device and capture-device constructors, then
+observed an uninitialized rejection, readable header, and successful request
+destruction for each. For the first five request types, it populated initially
+null fields +0x20, +0x30, and respectively +0x38, +0x38, +0x78, +0x58, or
++0x68 with separate vx_strdup allocations before destruction; the process
+returned normally. It also checked the remaining 19 imported request factories,
+as detailed in the request section. It checked common timestamp fields for the
+first seven request types and all six events as described above. It checked the
+kind and subtype of the six event constructors and the media event's +0x48
+default. For the first five event types, the probe populated each initially null, directly freed
+pointer field listed in the event cleanup section with a separate vx_strdup
+allocation, then destroyed the event without crashing. The media event's
+nested +0x60 object was not populated; subtype 33 was destroyed with defaults.
+This is not a leak or double-free detector, does not call the plugin parser,
+and does not establish semantic field types or all ownership contracts.
+
+To rebuild, start a VS x64 tools command prompt, change into abi-tests, and run
+cl /nologo /W4 /WX /EHsc /std:c++17 offline_sdk_probe.cpp /Fe:offline_sdk_probe.exe
+Then invoke the executable with the absolute SDK DLL path as its only argument.
+This probes the original SDK, not a replacement and not end-to-end voice. DLL
+loading and rejected initialization attempts may have side effects. The
+fingerprint check is important: another build could handle these invalid inputs
+differently. No accepted request or game process is used.
+
+Isolated response probe
+-----------------------
+abi-tests\response_sdk_probe.cpp holds the SDK file open against writes and
+uses the same shared fingerprint check before loading it or calling
+build-specific internal constructor RVAs. It is an experiment against this one
+SDK binary, not a public API, and must not be used in the game. It
+calls the exported request factories to register response types, directly calls
+nine observed internal response constructors for twenty-six response subtypes,
+and checks kind, subtype, zero status fields, initially null request pointer, and
+matching timestamp fields. For anonymous login it also checks that the default
++0x50 pointer is non-null. It attaches the corresponding original SDK request
+to response +0x30, populates selected separately allocated strings, and passes
+the response to the SDK's vx_destroy_message. For logout (4), group removal
+(9), and transmit-one (13), it separately populates request +0x20, +0x30 and
++0x38; for transmit-all (14) and transmit-none (15), it populates +0x20 and
++0x30 before destroying the response and attached request. Audio-control cases
+23, 26, 27, 63 and 64 separately populate their destructor-owned request
+strings, check the relevant initial scalar at +0x38 or +0x40, and set it to a
+nonzero probe value; subtype 27 also checks initial +0x44 == 1. Device-selection
+cases 89 and 90 separately populate request +0x20 and +0x30; subtype 136
+populates request +0x20, +0x30, +0x40 and response +0x40. Media, text, and
+connector mute cases 18, 19, 61, 62, 114 and 115 populate their observed
+request-owned strings; subtype 18 additionally checks the +0x58 and +0x5C
+defaults. For device enumeration responses the probe checks an initially empty
+list and null +0x60, then attaches a separately allocated device object with
+SDK-allocated strings. The twenty-six basic cases returned normally. Two more
+cases, one per device response
+type, use vx_devices_create to attach an array
+with two separately created devices and a null entry, plus independently owned
+devices at +0x50, +0x58 and +0x60. Both returned normally on destruction. The
+null array entry tests only the SDK destructor's null branch; it is not safe for
+the plugin's positive-count enumeration loop. The same fingerprint-guarded
+probe also created a subtype-20 media event and attached a zeroed 0x50-byte SDK
+allocation with distinct SDK strings at nested +0x38 and +0x48; destruction
+returned normally. That allocation size is only sufficient for the observed
+cleanup reads, not a proven real nested-object size or a usable event payload.
+It also called the internal subtype-2 login-event constructor and destroyed an
+event with separate strings in its four observed pointer fields; this returned
+normally. Five subtype-41 events were separately constructed, checked for zero
++0x28 and null +0x20/+0x30, given an SDK-allocated string at +0x20 and values
+0 through 4 at +0x28, then destroyed normally. The nested +0x30 remained null;
+no hot-swap event was dispatched through the plugin. The probe also refused the
+nonmatching plugin DLL before loading it. This tests direct factory and cleanup paths only: it does not dispatch through
+the plugin, exercise a queue, prove that all attached allocations were released,
+check leaks or detect
+all double frees, or establish which allocations the SDK actually populates in
+accepted requests. No SDK initialization, network request, or game process is
+used in this probe.
+
+Build in an x64 tools prompt from abi-tests:
+cl /nologo /W4 /WX /EHsc /std:c++17 response_sdk_probe.cpp /Fe:response_sdk_probe.exe
+Run the executable with the absolute SDK DLL path. The file fingerprint guard
+is mandatory because these internal RVAs and object layouts are not stable.
+DLL loading itself can have side effects.
+
+Remaining work
+--------------
+Confirm exact SDK types and remaining allocation/free rules for requests,
+responses, and events; identify configuration and callback signatures; verify
+request ownership for failed submission, cancellation and shutdown and confirm
+other response paths; map all required state transitions, ordering and teardown;
+account for other SDK consumers and dynamic lookups; extend isolated testing to
+response dispatch, accepted-request behavior and teardown without network access.
+No replacement SDK, relay, or live game validation has been produced yet.

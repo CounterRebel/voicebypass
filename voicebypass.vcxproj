@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>18.0</VCProjectVersion>
+    <ProjectGuid>{8A3F1C62-4E2B-4D77-9E31-7C0A5B1D9F44}</ProjectGuid>
+    <RootNamespace>voicebypass</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <PlatformToolset>v145</PlatformToolset>
+    <CharacterSet>NotSet</CharacterSet>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <WholeProgramOptimization>false</WholeProgramOptimization>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <OutDir>$(SolutionDir)build\</OutDir>
+    <IntDir>$(SolutionDir)build\obj\</IntDir>
+    <TargetName>version</TargetName>
+    <LinkIncremental>false</LinkIncremental>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <Optimization>MaxSpeed</Optimization>
+      <PreprocessorDefinitions>_WINDOWS;_USRDLL;_CRT_SECURE_NO_WARNINGS;_WIN32_WINNT=0x0601;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(ProjectDir)third_party\MinHook\include;$(ProjectDir)third_party\MinHook\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <WarningLevel>Level3</WarningLevel>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <SDLCheck>false</SDLCheck>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <ModuleDefinitionFile>version.def</ModuleDefinitionFile>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <OptimizeReferences>true</OptimizeReferences>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="src\core.cpp" />
+    <ClCompile Include="src\hooks.cpp" />
+    <ClCompile Include="src\proxy.cpp" />
+    <ClCompile Include="third_party\MinHook\src\hook.c" />
+    <ClCompile Include="third_party\MinHook\src\buffer.c" />
+    <ClCompile Include="third_party\MinHook\src\trampoline.c" />
+    <ClCompile Include="third_party\MinHook\src\hde\hde64.c" />
+    <ClCompile Include="tools\dump_inspect.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Standalone unit/integration tests built and run through their own CMake
+         projects (audio\CMakeLists.txt, stub_sdk\CMakeLists.txt), not this legacy
+         proxy DLL project. Kept as None items for IDE navigation only. -->
+    <None Include="audio\pipeline_test.cpp" />
+    <None Include="audio\stub_pipeline_test.cpp" />
+    <None Include="audio\stub_receiver_test.cpp" />
+    <None Include="audio\wasapi_stream_test.cpp" />
+    <None Include="relay\secure_integration_test.cpp" />
+    <None Include="relay\secure_transport_test.cpp" />
+    <None Include="run-isolated-tests.cmd" />
+    <None Include="session-state\files\launch-ut4-traced.cmd" />
+    <None Include="session-state\files\launch-ut4-traced.ps1" />
+    <None Include="stub_sdk\audio_bridge_test.cpp" />
+    <None Include="stub_sdk\config_test.cpp" />
+    <None Include="stub_sdk\lifecycle_test.cpp" />
+    <None Include="stub_sdk\ownership_test.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="stub_sdk\vivoxsdk_x64.def" />
+    <None Include="version.def" />
+  </ItemGroup>
+  <ItemGroup>
+    <Text Include="audio\CMakeLists.txt" />
+    <Text Include="audio\README.txt" />
+    <Text Include="build-status.txt" />
+    <Text Include="relay\README.txt" />
+    <Text Include="session-state\files\gamer-client-package\README.txt" />
+    <Text Include="session-state\files\master-server-package\README.txt" />
+    <Text Include="session-state\files\to-share-with-timiimit\README.txt" />
+    <Text Include="stub_sdk\CMakeLists.txt" />
+    <Text Include="stub_sdk\README.txt" />
+    <Text Include="vivox-abi-findings.txt" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="abi-tests\sdk_fingerprint.h" />
+    <ClInclude Include="audio\capture.h" />
+    <ClInclude Include="audio\clock.h" />
+    <ClInclude Include="audio\codec.h" />
+    <ClInclude Include="audio\decoder_bank.h" />
+    <ClInclude Include="audio\mixer.h" />
+    <ClInclude Include="audio\playout_queue.h" />
+    <ClInclude Include="audio\receiver.h" />
+    <ClInclude Include="audio\stub_receiver.h" />
+    <ClInclude Include="audio\wasapi_stream.h" />
+    <ClInclude Include="relay\client.h" />
+    <ClInclude Include="relay\framing.h" />
+    <ClInclude Include="relay\protocol.h" />
+    <ClInclude Include="relay\routing.h" />
+    <ClInclude Include="relay\secure_transport.h" />
+    <ClInclude Include="relay\server.h" />
+    <ClInclude Include="relay\session.h" />
+    <ClInclude Include="stub_sdk\audio_bridge.h" />
+    <ClInclude Include="stub_sdk\relay_bridge.h" />
+    <ClInclude Include="stub_sdk\relay_media_api.h" />
+  </ItemGroup>
+  <PropertyGroup>
+    <LocalDebuggerCommand>C:\Program Files\UnrealTournament\Engine\Binaries\Win64\UE4-Win64-Shipping.exe</LocalDebuggerCommand>
+    <LocalDebuggerCommandArguments>"C:\Program Files\UnrealTournament\UnrealTournament\UnrealTournament.uproject" 34.174.27.240:8000 -log -nosplash</LocalDebuggerCommandArguments>
+    <LocalDebuggerWorkingDirectory>C:\Program Files\UnrealTournament\Engine\Binaries\Win64</LocalDebuggerWorkingDirectory>
+    <DebuggerFlavor>WindowsLocalDebugger</DebuggerFlavor>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>
