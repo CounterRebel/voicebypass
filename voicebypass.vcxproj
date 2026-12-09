@@ -96,6 +96,7 @@
     <None Include="stub_sdk\config_test.cpp" />
     <None Include="stub_sdk\lifecycle_test.cpp" />
     <None Include="stub_sdk\ownership_test.cpp" />
+    <None Include="stub_sdk\receive_probe.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="stub_sdk\vivoxsdk_x64.def" />
