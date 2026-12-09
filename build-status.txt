@@ -1698,3 +1698,89 @@ direct-launch shortcut preserved as 'Unreal Tournament 4 (direct, no
 trace).lnk'). Verified end-to-end: launched the game, confirmed PID, and
 confirmed a fresh, growing vivox_stub_trace.log with real subtype 1
 (connector-create) traffic within seconds of startup.
+
+PTT match-hang split configuration - 2026-12-08
+------------------------------------------------
+A live online run with both Engine.ini voice switches true showed the exact PTT
+unmute request at 22:54:02.260 (Vivox subtype 61 completed successfully),
+followed immediately at 22:54:02.669 by repeated LogNetPlayerMovement warnings:
+"CreateSavedMove: Hit limit of 96 saved moves (timing out or very bad ping?)".
+The replacement audio worker and Vivox callback thread continued normally, so
+the match stall was not a blocked stub request. It was UE4's separate legacy
+voice transport starting on the game connection when PTT was pressed.
+
+The first attempted split was:
+  [OnlineSubsystem] bHasVoiceEnabled=true
+  [Voice] bEnabled=false
+A subsequent live run disproved the HUD assumption: the replacement initialized,
+joined the relay, emitted subtype-26 participant-added and repeated subtype-28
+speaking updates, but the icon did not appear. UT4 also removed the [Voice]
+section when saving its config on exit.
+
+Inverse HUD/network gate test - 2026-12-08
+------------------------------------------
+The next controlled configuration is:
+  [OnlineSubsystem] bHasVoiceEnabled=false
+  [Voice] bEnabled=true
+This is intentionally a test, not yet a verified final fix. It isolates whether
+bEnabled controls the speaking HUD while bHasVoiceEnabled controls the legacy
+OnlineSubsystem network transport that coincided with the PTT match stall. The
+generated launcher applies this configuration before every start because UT4
+may rewrite Engine.ini on exit. v13 remains packaged as a rollback.
+
+Both-gates restored, hang re-scoped to device contention - 2026-12-08
+----------------------------------------------------------------------
+v13 (bHasVoiceEnabled=true, bEnabled=false) and v14 (bHasVoiceEnabled=false,
+bEnabled=true) both ran live with the stub/relay/audio pipeline confirmed
+working (subtype-26/28 events, live speaking updates) and in BOTH cases the
+HUD icon did not appear. That rules out either flag alone as the icon gate.
+Checked the full history: the only configuration that ever produced the
+icon was bHasVoiceEnabled=true AND bEnabled=true together -- the same
+configuration whose PTT press previously correlated with the match
+connection accumulating 96 saved moves (LogNetPlayerMovement warning) and a
+separate 'Device is currently owned by another user' VoiceEncode error.
+
+Restored both flags to true in client_installer.cpp (now
+Vivox-Repair-v15-BothGatesHangFocus-20261208), the live
+Ensure-Voice-Ini.ps1, and packaged dist\UT4VoiceClient-Repair-v15. Build
+verified via cl.exe/vcvars64.bat.
+
+Working theory for the hang, not yet tested: the user's capture device is a
+Logitech G733 (built-in hardware AEC/APO). UT4's own legacy OnlineSubsystem
+voice capture (enabled only when bHasVoiceEnabled=true) opens that same
+device independently of this project's own WASAPI bridge (shared mode,
+audio/wasapi_stream.h), and headset APOs of this kind are commonly
+single-client even under WASAPI shared mode -- which matches the 'owned by
+another user' error and a stalled match far better than a stub-side block
+(subtype 61 handling in vivoxsdk_x64.cpp only toggles an in-process mute
+flag and does not touch the network or block the game thread). Next
+concrete test: disable Windows audio enhancements/exclusive-mode DSP on the
+G733 recording device (Sound Control Panel > Recording > Properties >
+Enhancements/Advanced), relaunch with v15's both=true config active, and
+retest PTT to see if the hang reproduces with the same device in a
+non-exclusive state.
+
+Native voice stack disabled entirely - 2026-12-08
+----------------------------------------------------------------------
+User confirmed the hang reproduces on both=true every time, independent of
+PTT timing -- not a one-off network blip. Decision: stop permuting
+Engine.ini and disable UT4's native/legacy voice stack completely
+(bHasVoiceEnabled=false, bEnabled=false). The custom DLL/relay/audio path
+does not depend on either flag -- capture, encode, relay send/receive, and
+playback all run inside vivoxsdk_x64.dll's own WASAPI/Opus bridge
+(audio/wasapi_stream.h, audio_bridge.h) and the relay client, entirely
+outside UT4's engine-level IOnlineVoice/FOnlineVoiceImpl path. Those two
+flags only ever controlled the Vivox *plugin's* bridge into that engine
+voice interface, which is what the speaking HUD icon reads from -- not
+anything this project's replacement DLL can directly drive.
+
+Built client_installer.cpp as Vivox-Repair-v16-NativeVoiceOff-20261208,
+packaged dist\UT4VoiceClient-Repair-v16, deployed the matching
+Ensure-Voice-Ini.ps1 change, and confirmed live Engine.ini now reads
+bHasVoiceEnabled=false / bEnabled=false. UT4 was fully closed before this
+change (no live process to interfere). Next test: confirm the match no
+longer hangs under this configuration (expected, since the native stack
+that owns the mic device and feeds the stall is now off); the HUD icon is
+expected to remain absent until a separate investigation finds the actual
+engine entry point it binds to, which does not require the whole legacy
+voice stack running.
