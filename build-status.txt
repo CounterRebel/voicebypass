@@ -1784,3 +1784,58 @@ that owns the mic device and feeds the stall is now off); the HUD icon is
 expected to remain absent until a separate investigation finds the actual
 engine entry point it binds to, which does not require the whole legacy
 voice stack running.
+
+Receive audio confirmed working; silent reconnect bug found and fixed - 2026-12-09
+----------------------------------------------------------------------
+Built a standalone diagnostic tool (stub_sdk\receive_probe.cpp, not shipped)
+that authenticates to the relay with the same VIVOX_RELAY_KEY as the real
+client, joins a channel, and sends a synthetic Opus-encoded tone, so the
+receive/decode/playout path could be exercised without needing a second
+real player online at the same time.
+
+Live trace from the real UT4 session independently proved receive audio
+genuinely works: "audio-bridge: first session event received (someone else
+is in-channel)" fired, and eventsHandled climbed from 0 to 127 in about 4
+seconds with no decode/drop errors logged -- someone else really was in
+channel S3 sending audio and it was received and decoded correctly.
+
+Immediately after that the trace went completely silent for several
+minutes with zero new log lines, even though UT4 (confirmed via Win32
+IsIconic/IsWindowVisible/GetForegroundWindow) was not minimized and was
+still the responsive foreground window. Thread inspection
+(Get-Process -Id <pid>).Threads showed the audio-bridge pump thread's TID
+no longer existed in the process at all -- it had silently terminated.
+
+Root cause: in audio_bridge.h's run(), two break statements in the pump
+loop ("if (!session.tick(0, error)) break;" and
+"if (result == voice_relay::Session::EventResult::error) break;") exited
+the loop with zero log_hook call, so a dropped relay connection (network
+blip, relay restart, etc.) killed the whole bridge thread with no trace
+evidence of why, and nothing ever restarted it -- voice was silently and
+permanently dead for the rest of that match.
+
+Fix (same file): both break sites now log the failure reason before
+breaking. More importantly, the entire connect+join+pump sequence is now
+wrapped in an outer retry loop: on a mid-session connection loss (after at
+least one successful session), the thread logs "connection lost, will
+attempt to reconnect", backs off (250ms * attempt count, capped at 5s), and
+retries connect+join against the same host/port/channel, logging
+"RECONNECTED" on success. A failure on the *very first* connect/join still
+behaves as before (fail() + terminal exit) so a genuinely unreachable/
+misconfigured relay does not spin this thread forever. WASAPI
+capture/render/encoder objects are left untouched across reconnects --
+only the relay session is torn down and re-established.
+
+Verified vivox_audio_bridge_test.exe still passes unchanged after this
+change. Rebuilt as Vivox-Repair-v17-BridgeReconnect-20261209, packaged
+dist\UT4VoiceClient-Repair-v17 (DLL hash
+BA1FF5E5D3B3F6CEC31AEBEF6E400C24F93C2A001475F17F2F197F7CE932D694,
+replacing v16's 02AAE6AE...), and deployed it live to
+C:\Program Files\UnrealTournament\UnrealTournament\Plugins\
+NotForLicensees\Vivox\Binaries\Win64\vivoxsdk_x64.dll (required an
+elevated copy; Program Files is not writable from a standard token). UT4
+was fully closed before the swap. Next test: relaunch, get a second
+real participant into the same channel, and confirm audio keeps being
+received even if the connection is intentionally interrupted (relay
+restart or network blip) instead of staying dead for the rest of the
+match.

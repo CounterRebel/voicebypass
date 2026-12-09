@@ -20,6 +20,7 @@
 #include "..\relay\session.h"
 
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <thread>
@@ -40,6 +41,7 @@ public:
 	// sink so setup failures -- which this class deliberately swallows rather
 	// than surface to the SDK response -- are still observable.
 	static inline void (*log_hook)(const char*) = nullptr;
+	static inline void (*activity_hook)(bool speaking, double energy) = nullptr;
 
 	// Launches the worker thread and returns immediately; does not wait for
 	// hardware/relay setup to finish. Safe to call even if a previous bridge
@@ -120,37 +122,6 @@ private:
 		if (!capture.initialize(error) || !capture.start(error)) { fail("capture: " + error); return; }
 		if (!render.initialize(error) || !render.start(error)) { fail("render: " + error); return; }
 		if (!encoder.initialize(error)) { fail("encoder: " + error); return; }
-		if (!session.connect(host_, port_, error)) { fail("connect: " + error); return; }
-
-		// connect_loopback only starts a nonblocking connect; pump tick()
-		// until the handshake finishes or fails outright.
-		for (int i = 0; i < 200 && running_.load() &&
-			session.connection_state() == voice_relay::Client::State::connecting; ++i) {
-			if (!session.tick(10, error)) { fail("connect-tick: " + error); return; }
-		}
-		if (session.connection_state() != voice_relay::Client::State::connected) {
-			fail("connect: did not reach connected state"); return;
-		}
-
-		if (!session.join(channel_, error)) { fail("join: " + error); return; }
-		for (int i = 0; i < 200 && running_.load() && session.command_pending(); ++i) {
-			if (!session.tick(10, error)) { fail("join-tick: " + error); return; }
-			// tick() only moves bytes; next_event() is what actually applies
-			// the join reply to channel()/pending_ (see session.h). Draining
-			// here is required, not optional -- without it command_pending()
-			// never clears and this loop always times out.
-			voice_relay::SessionEvent event;
-			voice_relay::Session::EventResult result;
-			while ((result = session.next_event(event, error)) == voice_relay::Session::EventResult::event) {}
-			if (result == voice_relay::Session::EventResult::error) { fail("join-drain: " + error); return; }
-		}
-		if (session.channel() != channel_) { fail("join: relay did not confirm channel membership"); return; }
-
-		started_.store(true);
-		if (log_hook) {
-			std::string ok = "audio-bridge: STARTED channel=" + channel_ + " host=" + host_ + " port=" + std::to_string(port_);
-			log_hook(ok.c_str());
-		}
 		HANDLE handles[2] = { capture.eventHandle(), render.eventHandle() };
 		// Diagnostic-only counters for the pump loop below: this path was
 		// previously completely unobserved (no logging at all), so a bridge
@@ -162,25 +133,158 @@ private:
 		std::uint64_t samplesCaptured = 0;
 		std::uint64_t packetsSent = 0;
 		bool loggedFirstPacket = false;
+		bool speaking = false;
+		unsigned int quietCaptureEvents = 0;
+		constexpr double speakingThreshold = 0.015;
+		constexpr unsigned int silenceDebounceEvents = 25;
+		// Mirrors the capture/send counters above but for the receive side,
+		// which previously had zero logging: a bridge that joins and sends
+		// fine but never plays back incoming audio (no one else talking,
+		// a decode failure, or a render-write failure) was indistinguishable
+		// from one working correctly.
+		std::uint64_t renderTicks = 0;
+		std::uint64_t framesRendered = 0;
+		std::uint64_t eventsHandled = 0;
+		bool loggedFirstEvent = false;
+		bool loggedFirstRenderFrame = false;
+		// A relay connection drop used to kill this thread for the rest of
+		// the match (observed live, 2026-12-08: the pump loop's tick()/
+		// next_event() break points below were silent, so the bridge died
+		// with zero trace output and never recovered even once the relay
+		// was reachable again). The outer loop here retries connect+join
+		// with capped backoff for as long as running_ stays true, so a
+		// transient relay hiccup costs a few seconds of silence instead of
+		// voice being gone until the player leaves/rejoins the channel.
+		unsigned int reconnectAttempts = 0;
+		bool everStarted = false;
+		for (;;) {
+			if (!running_.load()) break;
+			std::string connectError;
+			bool connected = session.connect(host_, port_, connectError);
+			// connect() only starts a nonblocking connect; pump tick() until
+			// the handshake finishes or fails outright. The client passes
+			// through two transient states before connected -- connecting
+			// (TCP handshake) and authenticating (the encrypted relay-key
+			// handshake) -- so the loop must keep polling through both, not
+			// just the first one.
+			if (connected) {
+				for (int i = 0; i < 200 && running_.load() &&
+					session.connection_state() != voice_relay::Client::State::connected &&
+					session.connection_state() != voice_relay::Client::State::disconnected; ++i) {
+					if (!session.tick(10, connectError)) { connected = false; break; }
+				}
+				if (connected && session.connection_state() != voice_relay::Client::State::connected) {
+					connected = false;
+					connectError = "connect: did not reach connected state";
+				}
+			}
+			if (connected && !session.join(channel_, connectError)) connected = false;
+			if (connected) {
+				for (int i = 0; i < 200 && running_.load() && session.command_pending(); ++i) {
+					if (!session.tick(10, connectError)) { connected = false; break; }
+					// tick() only moves bytes; next_event() is what actually
+					// applies the join reply to channel()/pending_ (see
+					// session.h). Draining here is required, not optional --
+					// without it command_pending() never clears and this
+					// loop always times out.
+					voice_relay::SessionEvent event;
+					voice_relay::Session::EventResult result;
+					while ((result = session.next_event(event, connectError)) == voice_relay::Session::EventResult::event) {}
+					if (result == voice_relay::Session::EventResult::error) { connected = false; break; }
+				}
+				if (connected && session.channel() != channel_) {
+					connected = false;
+					connectError = "join: relay did not confirm channel membership";
+				}
+			}
+			if (!connected) {
+				if (!running_.load()) break;
+				// The very first connect/join attempt failing is a setup
+				// failure (bad host/port, relay never reachable at all) and
+				// keeps its original terminal behavior; only a drop *after*
+				// at least one successful session is retried, since an
+				// unreachable relay retried forever would otherwise spin
+				// this thread indefinitely on a misconfiguration.
+				if (!everStarted) { fail("connect/join: " + connectError); return; }
+				++reconnectAttempts;
+				if (log_hook) {
+					std::string msg = "audio-bridge: reconnect attempt #" + std::to_string(reconnectAttempts) +
+						" failed: " + connectError;
+					log_hook(msg.c_str());
+				}
+				unsigned int backoffMs = 250u * reconnectAttempts;
+				if (backoffMs > 5000u) backoffMs = 5000u;
+				for (unsigned int waited = 0; waited < backoffMs && running_.load(); waited += 50) Sleep(50);
+				continue;
+			}
+			reconnectAttempts = 0;
+			started_.store(true);
+			if (log_hook) {
+				std::string ok = (everStarted ? std::string("audio-bridge: RECONNECTED channel=") : std::string("audio-bridge: STARTED channel=")) +
+					channel_ + " host=" + host_ + " port=" + std::to_string(port_);
+				log_hook(ok.c_str());
+			}
+			everStarted = true;
+
 		while (running_.load()) {
-			DWORD wait = WaitForMultipleObjects(2, handles, FALSE, 20);
-			if (wait == WAIT_OBJECT_0) {
+			// Previously this branched exclusively on which handle
+			// WaitForMultipleObjects reported (capture at index 0, render at
+			// index 1). Capture and render periods are nearly identical
+			// (~10ms each in shared mode), so under sustained load both
+			// handles end up signaled by the time the loop comes back around
+			// -- and WaitForMultipleObjects(bWaitAll=FALSE) always reports
+			// the *lowest*-indexed signaled handle, so capture (index 0)
+			// permanently starved render (index 1): render fired exactly
+			// once (an initial silence drain) and then never again for the
+			// rest of a real session, so the ~80ms playout queue overflowed
+			// within four incoming packets (observed directly in trace
+			// evidence: "sender playout queue is full" ~77ms after the
+			// first remote packet, despite someone else actually being in
+			// channel and sending audio). The wait is now used only to
+			// sleep efficiently; both sides are always serviced every
+			// iteration regardless of which handle (if any) woke it, so
+			// neither can starve the other. capture.read()/render.write()
+			// are both cheap no-ops when there is nothing to do.
+			WaitForMultipleObjects(2, handles, FALSE, 20);
+			{
 				std::vector<std::int16_t> samples;
 				if (!capture.read(samples, error)) {
 					if (log_hook) log_hook(("audio-bridge: capture.read FAILED, pump loop exiting: " + error).c_str());
 					break;
 				}
-				++captureEvents;
-				samplesCaptured += samples.size();
-				if (log_hook && (captureEvents <= 3 || captureEvents % 250 == 0)) {
-					std::string msg = "audio-bridge: capture-tick #" + std::to_string(captureEvents) +
-						" samples=" + std::to_string(samples.size()) +
-						" totalSamples=" + std::to_string(samplesCaptured) +
-						" muted=" + std::to_string(muted_.load() ? 1 : 0) +
-						" packetsSent=" + std::to_string(packetsSent);
-					log_hook(msg.c_str());
+				if (!samples.empty()) {
+					++captureEvents;
+					samplesCaptured += samples.size();
+					double squareSum = 0.0;
+					for (std::int16_t sample : samples) {
+						double normalized = static_cast<double>(sample) / 32768.0;
+						squareSum += normalized * normalized;
+					}
+					double energy = squareSum > 0.0 ? std::sqrt(squareSum / samples.size()) : 0.0;
+					bool activeNow = !muted_.load() && energy >= speakingThreshold;
+					if (activeNow) {
+						quietCaptureEvents = 0;
+						if (!speaking) {
+							speaking = true;
+							if (activity_hook) activity_hook(true, energy);
+						}
+					} else if (speaking && ++quietCaptureEvents >= silenceDebounceEvents) {
+						speaking = false;
+						quietCaptureEvents = 0;
+						if (activity_hook) activity_hook(false, energy);
+					}
+					if (log_hook && (captureEvents <= 3 || captureEvents % 250 == 0)) {
+						std::string msg = "audio-bridge: capture-tick #" + std::to_string(captureEvents) +
+							" samples=" + std::to_string(samples.size()) +
+							" totalSamples=" + std::to_string(samplesCaptured) +
+							" muted=" + std::to_string(muted_.load() ? 1 : 0) +
+							" speaking=" + std::to_string(speaking ? 1 : 0) +
+							" energy=" + std::to_string(energy) +
+							" packetsSent=" + std::to_string(packetsSent);
+						log_hook(msg.c_str());
+					}
+					if (!accumulator.push(samples, error)) accumulator.clear();
 				}
-				if (!samples.empty() && !accumulator.push(samples, error)) accumulator.clear();
 				// Muted: still drain/accumulate so WASAPI's capture buffer
 				// and the accumulator's frame boundary tracking never fall
 				// behind, but never encode or send while muted -- this is
@@ -213,26 +317,73 @@ private:
 						}
 					}
 				}
-			} else if (wait == WAIT_OBJECT_0 + 1) {
+			}
+			{
 				std::string renderError;
 				UINT32 available = render.availableFrames(renderError);
+				++renderTicks;
 				while (available >= voice_audio::samples_per_frame) {
 					std::vector<std::int16_t> pcm;
-					if (!receiver.render(pcm, renderError)) break;
-					if (!render.write(pcm, renderError)) break;
+					if (!receiver.render(pcm, renderError)) {
+						if (log_hook) log_hook(("audio-bridge: receiver.render FAILED: " + renderError).c_str());
+						break;
+					}
+					if (!render.write(pcm, renderError)) {
+						if (log_hook) log_hook(("audio-bridge: render.write FAILED: " + renderError).c_str());
+						break;
+					}
+					++framesRendered;
+					if (log_hook && !loggedFirstRenderFrame) {
+						loggedFirstRenderFrame = true;
+						log_hook(("audio-bridge: first render frame played back, totalFrames=" +
+							std::to_string(framesRendered)).c_str());
+					}
 					available -= voice_audio::samples_per_frame;
 				}
+				if (log_hook && renderTicks % 250 == 0) {
+					std::string msg = "audio-bridge: render-tick #" + std::to_string(renderTicks) +
+						" framesRendered=" + std::to_string(framesRendered) +
+						" eventsHandled=" + std::to_string(eventsHandled);
+					log_hook(msg.c_str());
+				}
 			}
-			if (!session.tick(0, error)) break;
+			if (!session.tick(0, error)) {
+				if (log_hook) log_hook(("audio-bridge: session.tick FAILED, pump loop exiting: " + error).c_str());
+				break;
+			}
 			voice_relay::SessionEvent event;
 			voice_relay::Session::EventResult result;
-			bool handleFailed = false;
 			while ((result = session.next_event(event, error)) == voice_relay::Session::EventResult::event) {
 				std::string handleError;
-				if (!receiver.handle(event, session.channel(), handleError)) { handleFailed = true; break; }
+				++eventsHandled;
+				if (log_hook && !loggedFirstEvent) {
+					loggedFirstEvent = true;
+					log_hook("audio-bridge: first session event received (someone else is in-channel)");
+				}
+				// A failure here (e.g. "sender playout queue is full" when
+				// the render side briefly falls behind the network, or a
+				// single corrupt/undecodable packet) is this one event's
+				// problem, not the session's: drop it and keep going. This
+				// mirrors the encode/send side's handling just above --
+				// tearing down the whole bridge (both directions) over one
+				// bad incoming frame was found (2026-12-08 live test) to
+				// silently kill voice the instant a receive burst exceeded
+				// the jitter buffer, even though the connection itself was
+				// completely healthy.
+				if (!receiver.handle(event, session.channel(), handleError)) {
+					if (log_hook) log_hook(("audio-bridge: receiver.handle dropped event: " + handleError).c_str());
+				}
 			}
-			if (result == voice_relay::Session::EventResult::error || handleFailed) break;
+			if (result == voice_relay::Session::EventResult::error) {
+				if (log_hook) log_hook(("audio-bridge: next_event FAILED, pump loop exiting: " + error).c_str());
+				break;
+			}
 		}
+			started_.store(false);
+			if (!running_.load()) break;
+			if (log_hook) log_hook("audio-bridge: connection lost, will attempt to reconnect");
+		}
+		if (speaking && activity_hook) activity_hook(false, 0.0);
 		running_.store(false);
 	}
 

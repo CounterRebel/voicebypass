@@ -17,7 +17,7 @@
 // The relay's fixed public address. Only the key changes between installs.
 #define RELAY_HOST "45.66.136.15"
 #define RELAY_PORT "52020"
-#define INSTALLER_BUILD "Vivox-Repair-v16-NativeVoiceOff-20261208"
+#define INSTALLER_BUILD "Vivox-Repair-v17-BridgeReconnect-20261209"
 
 void log_msg(const char* fmt, ...) {
 	va_list args;
