@@ -56,21 +56,42 @@
     <ClCompile Include="third_party\MinHook\src\buffer.c" />
     <ClCompile Include="third_party\MinHook\src\trampoline.c" />
     <ClCompile Include="third_party\MinHook\src\hde\hde64.c" />
-    <ClCompile Include="tools\dump_inspect.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Standalone executables are built separately, not linked into the proxy DLL. -->
+    <None Include="src\client_installer.cpp" />
+    <None Include="src\installer_client.cpp" />
+    <None Include="tools\dump_inspect.cpp" />
     <!-- Standalone unit/integration tests built and run through their own CMake
          projects (audio\CMakeLists.txt, stub_sdk\CMakeLists.txt), not this legacy
          proxy DLL project. Kept as None items for IDE navigation only. -->
+    <None Include=".github\agents\Gemini.agent.md" />
     <None Include="audio\pipeline_test.cpp" />
     <None Include="audio\stub_pipeline_test.cpp" />
     <None Include="audio\stub_receiver_test.cpp" />
     <None Include="audio\wasapi_stream_test.cpp" />
+    <None Include="DELIVERY_COMPLETE.md" />
+    <None Include="DEPLOYMENT_CHECKLIST.md" />
+    <None Include="DEPLOYMENT_READY.md" />
+    <None Include="dist\Contabo-Relay\Configure-UT4-Client.ps1" />
+    <None Include="dist\Contabo-Relay\Install-Relay.ps1" />
+    <None Include="HOST_vs_CLIENT.md" />
+    <None Include="INDEX.md" />
+    <None Include="INSTALLER_BUILD_SUMMARY.md" />
+    <None Include="INSTALLER_README.md" />
+    <None Include="INSTALLER_V2_COMPLETE.md" />
+    <None Include="INSTALLER_V2_UPDATE.md" />
+    <None Include="INTERNET_PLAY_SETUP.md" />
+    <None Include="PROJECT_FILE_FIX.md" />
+    <None Include="QUICKSTART.md" />
     <None Include="relay\secure_integration_test.cpp" />
     <None Include="relay\secure_transport_test.cpp" />
     <None Include="run-isolated-tests.cmd" />
+    <None Include="RUNNING_THE_INSTALLER.md" />
     <None Include="session-state\files\launch-ut4-traced.cmd" />
     <None Include="session-state\files\launch-ut4-traced.ps1" />
+    <None Include="session-state\files\master-server-package\start-relay.ps1" />
+    <None Include="session-state\files\start-ut4-with-voice.ps1" />
     <None Include="stub_sdk\audio_bridge_test.cpp" />
     <None Include="stub_sdk\config_test.cpp" />
     <None Include="stub_sdk\lifecycle_test.cpp" />
@@ -84,8 +105,15 @@
     <Text Include="audio\CMakeLists.txt" />
     <Text Include="audio\README.txt" />
     <Text Include="build-status.txt" />
+    <Text Include="dist\Contabo-Relay\INSTALL.txt" />
+    <Text Include="dist\UT4VoiceClient\INSTALL.txt" />
+    <Text Include="dist\UT4VoiceRelay-Standalone\QUICK_START.txt" />
+    <Text Include="dist\UT4VoiceRelay-Standalone\README.txt" />
+    <Text Include="dist\UT4VoiceRelay-Standalone\SETUP_GUIDE.txt" />
+    <Text Include="QUICK_REFERENCE_CARD.txt" />
     <Text Include="relay\README.txt" />
     <Text Include="session-state\files\gamer-client-package\README.txt" />
+    <Text Include="session-state\files\master-server-package\README-simple.txt" />
     <Text Include="session-state\files\master-server-package\README.txt" />
     <Text Include="session-state\files\to-share-with-timiimit\README.txt" />
     <Text Include="stub_sdk\CMakeLists.txt" />
@@ -113,6 +141,8 @@
     <ClInclude Include="stub_sdk\audio_bridge.h" />
     <ClInclude Include="stub_sdk\relay_bridge.h" />
     <ClInclude Include="stub_sdk\relay_media_api.h" />
+  </ItemGroup>
+  <ItemGroup>
   </ItemGroup>
   <PropertyGroup>
     <LocalDebuggerCommand>C:\Program Files\UnrealTournament\Engine\Binaries\Win64\UE4-Win64-Shipping.exe</LocalDebuggerCommand>

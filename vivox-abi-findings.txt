@@ -694,12 +694,15 @@ parses +0x38, finds existing participant state, passes the 32-bit +0x48 value
 and a boolean derived from +0x60 to a virtual callback, and removes that
 participant state. If no matching state exists, that path is skipped.
 
-Participant-updated (28) uses +0x28 and +0x30 for group and session lookup;
-RVA 0x16200 ultimately reads a string pointer at +0x38, 32-bit values at
-+0x40, +0x44, +0x58 and +0x90, and an 8-byte floating-point value at +0x50.
-The add and remove handlers demonstrate plugin-side state dependencies but do
-not prove network event ordering. Exact field names and additional payload
-fields remain to be mapped.
+Participant-updated (28) uses +0x28 and +0x30 for group and session lookup.
+RVA 0x16200 parses participant URI +0x38 and finds the existing participant.
+It converts +0x44 to a boolean speaking state, stores the double at +0x50 as
+audio energy, and converts +0x40 to a second boolean participant state. When
+any of those values changes and bit 0 of +0x58 is set, it invokes the plugin
+callback with those states plus a boolean derived from +0x90. A nonzero +0x90
+also selects a separate current-participant bookkeeping path after the callback.
+These mappings are confirmed by the handler instructions at RVAs 0x162B7-
+0x1639C; the public Vivox field names are not required by the replacement.
 
 For media-completion (33), RVA 0x151D0 looks up a group using a nonempty
 +0x28 string and passes the event to RVA 0x164C0, which tests +0x30 against 3.

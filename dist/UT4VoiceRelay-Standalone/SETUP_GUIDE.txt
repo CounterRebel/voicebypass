@@ -1,0 +1,357 @@
+# UT4 Voice Relay - Complete Setup Guide
+
+## 📦 You Have a Standalone Package
+
+**Location**: The folder containing this file  
+**Size**: ~1.73 MB  
+**Works**: Anywhere - no special paths required
+
+This folder contains everything needed to add voice chat to Unreal Tournament 4. No installations needed first, no folder dependencies - just extract and run.
+
+---
+
+## 🚀 Fastest Way to Get Started (3 Steps)
+
+### Step 1: Run the Installer
+- Double-click: `UT4VoiceRelay-Installer.exe`
+
+### Step 2: Choose Your Role
+When asked, type:
+- **`1`** if you're hosting the relay (runs on your computer)
+- **`2`** if connecting to someone else's relay
+
+### Step 3: Launch UT4
+- Start the game
+- Voice should work!
+
+**That's it!** No other configuration needed.
+
+---
+
+## 🎛️ Detailed Setup by Role
+
+### I'm the HOST (I'll run the relay server)
+
+#### Installation
+1. Run `UT4VoiceRelay-Installer.exe`
+2. Choose: `1` (Host)
+3. Wait for "Installation Complete"
+
+#### Port Forwarding (Required for Internet Play)
+Your relay server won't be reachable over the internet unless you configure port forwarding:
+
+1. Open web browser
+2. Go to: `192.168.0.1` or `192.168.1.1` (your router)
+3. Login with your router admin credentials
+4. Find "Port Forwarding" or "Virtual Server"
+5. Create a new rule:
+   - **External Port**: `52020`
+   - **Internal IP**: Your computer IP (like `192.168.0.124`)
+   - **Internal Port**: `52020`
+   - **Protocol**: TCP
+6. Save settings
+7. Restart your router
+
+#### Starting the Relay
+1. Open Command Prompt
+2. Run:
+   ```cmd
+   cd "C:\Program Files\UT4VoiceRelay"
+   relay_server.exe 52020 0.0.0.0
+   ```
+
+3. You should see:
+   ```
+   [INFO] Relay listening on 0.0.0.0:52020
+   [INFO] Ready for connections
+   ```
+
+4. **Keep this window open** while playing
+
+#### Sharing with Other Players
+Give them:
+- The entire folder (UT4VoiceRelay-Standalone)
+- Your relay IP address (find it at: https://whatsmyipaddress.com)
+
+---
+
+### I'm a CLIENT (Connecting to someone's relay)
+
+#### Installation
+1. Run `UT4VoiceRelay-Installer.exe`
+2. Choose: `2` (Client)
+3. When asked for relay IP: Enter the HOST's IP address
+   - Example: `158.120.66.6` or `192.168.0.124`
+4. Wait for "Installation Complete"
+
+#### Playing
+- Just launch Unreal Tournament 4
+- Voice automatically connects
+- No relay server to run
+
+#### If You Need to Change the Relay IP
+- Run the installer again
+- Choose CLIENT mode again
+- Enter the new IP address
+
+---
+
+## 📋 Installation Details
+
+### What Gets Installed
+
+**DLL File**
+- Location: `C:\Program Files\UnrealTournament\Engine\Binaries\Win64\`
+- File: `UE4-Vivox-Win64-Shipping.dll`
+- Purpose: Replaces the voice system
+
+**Relay Server (HOST only)**
+- Location: `C:\Program Files\UT4VoiceRelay\`
+- File: `relay_server.exe`
+- Purpose: Routes voice between players
+
+**Configuration**
+- Location: `%LOCALAPPDATA%\UT4VoiceRelay\`
+- File: `relay-key.txt`
+- Purpose: Encryption key for voice traffic
+
+### Environment Variables Set
+- `VIVOX_RELAY_HOST`: IP of relay server
+- `VIVOX_RELAY_PORT`: `52020` (default)
+
+---
+
+## ✅ Verification Checklist
+
+### After Installation (Everyone)
+- [ ] Installer ran without errors
+- [ ] No "file not found" or permission errors
+- [ ] Game launches without crashing
+
+### For HOST Only
+- [ ] Port forwarding configured on router
+- [ ] `relay_server.exe` is running
+- [ ] Check it's listening:
+  ```cmd
+  netstat -an | findstr 52020
+  ```
+  Should show: `TCP    0.0.0.0:52020    0.0.0.0:0    LISTENING`
+
+### Test Voice
+- [ ] Launch UT4
+- [ ] Join a game
+- [ ] Enable voice in game settings
+- [ ] Speak into microphone
+- [ ] Other players hear you
+- [ ] You hear other players
+
+---
+
+## 🔧 Troubleshooting
+
+### "Installer won't run"
+**Solution**:
+- Right-click `UT4VoiceRelay-Installer.exe`
+- Select "Run as Administrator"
+
+### "Files installed but voice not working"
+**Check 1**: Relay is running (HOST only)
+```cmd
+netstat -an | findstr 52020
+```
+
+**Check 2**: Microphone working
+- Settings → Sound → Input devices
+- Test microphone
+
+**Check 3**: Game voice settings
+- Launch UT4
+- Settings → Audio/Voice
+- Enable voice chat
+- Select your microphone
+
+### "Cannot connect to relay (CLIENT mode)"
+**Check 1**: Relay server is running (ask HOST)
+
+**Check 2**: Correct IP address
+- Did you enter the right IP?
+- Ask HOST for their IP again
+- Re-run installer if needed
+
+**Check 3**: Firewall is allowing relay
+- Windows Firewall might block connections
+- Allow `UT4-Vivox-Win64-Shipping.dll` through firewall
+
+### "Works locally but not from internet (HOST mode)"
+
+**Problem**: Port forwarding likely not working
+
+**Solution 1**: Verify port forwarding
+1. Check router settings again
+2. Make sure port 52020 is forwarded to your computer
+3. Restart router
+4. Wait 1-2 minutes for settings to apply
+
+**Solution 2**: Test from another network
+```cmd
+# From someone else's computer on a different network:
+Test-NetConnection -ComputerName [YOUR_IP] -Port 52020
+```
+Should show: `TcpTestSucceeded : True`
+
+**Solution 3**: ISP might be blocking port
+- Some ISPs block port 52020
+- Try different port (25020) if needed
+- Contact ISP if many ports are blocked
+
+### "Connection drops frequently"
+**Solution 1**: Restart relay
+```cmd
+# Stop relay_server.exe
+# Wait 5 seconds
+# Start it again
+```
+
+**Solution 2**: Check internet stability
+```cmd
+ping 8.8.8.8
+```
+Should show 0% packet loss
+
+**Solution 3**: Restart router
+- Unplug router for 30 seconds
+- Plug back in
+- Wait 2 minutes to fully boot
+- Restart relay
+
+### "Audio quality is poor"
+- Check internet connection speed
+- Reduce background programs
+- Get closer to WiFi router
+- Use wired internet connection if possible
+
+---
+
+## 📂 Files in This Package
+
+| File | Purpose |
+|------|---------|
+| `UT4VoiceRelay-Installer.exe` | Main installer - run this |
+| `relay_server.exe` | Relay server for HOST mode |
+| `vivoxsdk_x64.dll` | Voice system replacement |
+| `README.txt` | Setup overview |
+| `QUICK_START.txt` | Quick reference card |
+| `QUICKSTART.md` | Quick start guide |
+| `HOST_vs_CLIENT.md` | Detailed mode explanation |
+| `INSTALLER_README.md` | Installation details |
+
+---
+
+## 🌐 Network Information
+
+### Local Network Setup
+```
+Your Computer (192.168.0.124)
+		 ↓
+Router (192.168.0.1)
+		 ↓
+Other Computers on Same WiFi/Network
+```
+
+### Internet Setup
+```
+Your Computer (192.168.0.124)
+		 ↓
+Router + Port Forward (port 52020)
+		 ↓
+ISP Public IP (e.g., 158.120.66.6)
+		 ↓
+		 INTERNET
+		 ↓
+Other Players' Computers
+```
+
+### Finding Your IP Address
+
+**Local IP** (for people on your network):
+```cmd
+ipconfig
+# Look for "IPv4 Address" (usually 192.168.x.x)
+```
+
+**Public IP** (for people on internet):
+- Visit: https://whatsmyipaddress.com
+- Or: https://www.whatisMyIPaddress.com
+
+---
+
+## 💡 Pro Tips
+
+✓ **You can move this entire folder anywhere**
+  - Desktop, Documents, USB drive, wherever
+  - Installer still works
+
+✓ **Share the whole folder with other players**
+  - They just extract it
+  - No special setup needed
+
+✓ **Relay can run on any computer**
+  - Doesn't have to be your gaming PC
+  - Can run on old laptop or server
+
+✓ **Multiple relays possible**
+  - You can run multiple relay servers
+  - Different games can use different relays
+
+✓ **Relay keeps working after game closes**
+  - Leave relay running in background
+  - Other players can keep connecting
+
+---
+
+## ❓ Frequently Asked Questions
+
+**Q: Do I need an internet connection?**  
+A: Only for internet play between different networks. Local network works without internet.
+
+**Q: Does my ISP need to allow this?**  
+A: They don't need to do anything - port forwarding is on your router.
+
+**Q: What if my IP address changes?**  
+A: If you're HOST and your public IP changes, tell players the new IP. If CLIENT, re-run installer with new IP.
+
+**Q: Is this secure?**  
+A: Yes, voice traffic is encrypted with AES-256.
+
+**Q: Can this run on Windows 10/11?**  
+A: Yes, fully compatible.
+
+**Q: Does this work on Mac/Linux?**  
+A: No, Windows only for now.
+
+**Q: What if installer asks for Administrator?**  
+A: Say yes - it needs admin to install system files.
+
+**Q: Can I delete this folder after installation?**  
+A: Yes, but keep the relay_server.exe somewhere if you're HOST mode.
+
+---
+
+## 🎮 You're Ready!
+
+1. **Extract this folder** (if you haven't already)
+2. **Run the installer**
+3. **Choose your mode**
+4. **Launch UT4**
+5. **Enjoy voice chat!**
+
+**Questions?** Check the other guides:
+- `QUICK_START.txt` - Quick reference
+- `HOST_vs_CLIENT.md` - Network details
+- `QUICKSTART.md` - Quick start
+
+---
+
+**Happy gaming!** 🎉
+
+Your UT4 voice relay is set up and ready to use.

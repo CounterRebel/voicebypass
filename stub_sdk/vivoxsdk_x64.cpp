@@ -182,6 +182,23 @@ void* g_relay_pending_request = nullptr;
 // success and stopped on connector-shutdown/vx_uninitialize. Distinct from
 // g_relay above, which only the test-only vx_stub_relay_* exports drive.
 stub_sdk::AudioBridge g_audio_bridge;
+Win32Lock g_participant_event_lock;
+std::uint64_t g_participant_generation = 0;
+std::string g_participant_group;
+std::string g_participant_session;
+std::string g_participant_uri;
+bool g_participant_event_active = false;
+
+bool queueParticipantUpdatedEvent(std::uint64_t generation, const std::string& group,
+	const std::string& session, const std::string& uri, bool speaking, double energy);
+
+void clearParticipantEventTarget() {
+	std::lock_guard<Win32Lock> guard(g_participant_event_lock);
+	g_participant_event_active = false;
+	g_participant_group.clear();
+	g_participant_session.clear();
+	g_participant_uri.clear();
+}
 
 // AudioBridge::run() deliberately swallows every setup/pump failure so it
 // can never surface as a failure of the SDK response being built elsewhere
@@ -192,6 +209,23 @@ stub_sdk::AudioBridge g_audio_bridge;
 struct AudioBridgeLogHookInstaller {
 	AudioBridgeLogHookInstaller() {
 		stub_sdk::AudioBridge::log_hook = [](const char* message) { stubTracef("%s", message); };
+		stub_sdk::AudioBridge::activity_hook = [](bool speaking, double energy) {
+			std::uint64_t generation = 0;
+			std::string group;
+			std::string session;
+			std::string uri;
+			{
+				std::lock_guard<Win32Lock> guard(g_participant_event_lock);
+				if (!g_participant_event_active) return;
+				generation = g_participant_generation;
+				group = g_participant_group;
+				session = g_participant_session;
+				uri = g_participant_uri;
+			}
+			if (!queueParticipantUpdatedEvent(generation, group, session, uri, speaking, energy)) {
+				stubTracef("participant-update: enqueue failed speaking=%d", speaking ? 1 : 0);
+			}
+		};
 	}
 } g_audio_bridge_log_hook_installer;
 
@@ -238,6 +272,12 @@ std::uint16_t resolveRelayPort() {
 			return static_cast<std::uint16_t>(parsed);
 	}
 	return 52020;
+}
+
+bool forceOpenMicEnabled() {
+	char value[8]{};
+	DWORD length = GetEnvironmentVariableA("VIVOX_FORCE_OPEN_MIC", value, sizeof(value));
+	return length > 0 && length < sizeof(value) && value[0] == '1';
 }
 #endif
 
@@ -723,8 +763,60 @@ bool queueParticipantAddedEvent(std::uint64_t generation, void* request) {
 		destroyMessage(event);
 		return false;
 	}
+#if STUB_REAL_AUDIO
+	{
+		std::lock_guard<Win32Lock> guard(g_participant_event_lock);
+		g_participant_generation = generation;
+		g_participant_group = groupName;
+		g_participant_session = sessionName;
+		g_participant_uri = "sip:stub-participant@stub";
+		g_participant_event_active = true;
+	}
+	if (!queueParticipantUpdatedEvent(generation, groupName, sessionName,
+		"sip:stub-participant@stub", false, 0.0)) {
+		stubTracef("participant-update: initial local-participant update failed");
+	}
+#endif
 	return true;
 }
+
+#if STUB_REAL_AUDIO
+bool queueParticipantUpdatedEvent(std::uint64_t generation, const std::string& group,
+	const std::string& session, const std::string& uri, bool speaking, double energy) {
+	void* event = createEvent(28);
+	if (!event) return false;
+	void* oldUri = readPointer(event, 0x38);
+	if (oldUri) destroyObject(oldUri);
+	writePointer(event, 0x38, nullptr);
+	char* groupCopy = duplicateString(group.c_str());
+	char* sessionCopy = duplicateString(session.c_str());
+	char* uriCopy = duplicateString(uri.c_str());
+	if (!groupCopy || !sessionCopy || !uriCopy) {
+		if (groupCopy) destroyObject(groupCopy);
+		if (sessionCopy) destroyObject(sessionCopy);
+		if (uriCopy) destroyObject(uriCopy);
+		destroyMessage(event);
+		return false;
+	}
+	if (energy < 0.0) energy = 0.0;
+	if (energy > 1.0) energy = 1.0;
+	writePointer(event, 0x28, groupCopy);
+	writePointer(event, 0x30, sessionCopy);
+	writePointer(event, 0x38, uriCopy);
+	write32(event, 0x40, 0);
+	write32(event, 0x44, speaking ? 1u : 0u);
+	std::memcpy(static_cast<unsigned char*>(event) + 0x50, &energy, sizeof(energy));
+	write32(event, 0x58, 1);
+	write32(event, 0x90, 1);
+	int result = enqueue(event, generation, false);
+	if (result != 0) {
+		destroyMessage(event);
+		return false;
+	}
+	stubTracef("participant-update: speaking=%d energy=%.6f uri=%s", speaking ? 1 : 0, energy, uri.c_str());
+	return true;
+}
+#endif
 
 int issue(void* request, int* count) {
 	if (!request) return 0x3F0;
@@ -1127,16 +1219,21 @@ int issue(void* request, int* count) {
 	if (STUB_SESSION_ADD_SUCCESS && subtype == 8 && status == 0) {
 		void* sessionField = readPointer(request, 0x68);
 		std::string channel = sanitizeChannelName(sessionField ? static_cast<const char*>(sessionField) : nullptr);
+		// UT4 sends one initial muted=true sync even when its UI is configured
+		// for open mic, then sends no unmute transition. Explicit open-mic
+		// installations must clear that stale state before each bridge start.
+		if (forceOpenMicEnabled()) g_audio_bridge.set_muted(false);
 		// resolveRelayHost() lets a real deployment point every player at the
 		// same shared relay_server.exe (e.g. a VPS or one player's port-
 		// forwarded machine) via VIVOX_RELAY_HOST; without this, every
 		// instance silently defaulted to AudioBridge's own 127.0.0.1 default
 		// and two different machines could never reach each other.
-		stubTracef("audio-bridge: starting channel=%s host=%s port=%u", channel.c_str(), resolveRelayHost().c_str(), static_cast<unsigned>(resolveRelayPort()));
+		stubTracef("audio-bridge: starting channel=%s host=%s port=%u openMic=%d", channel.c_str(), resolveRelayHost().c_str(), static_cast<unsigned>(resolveRelayPort()), forceOpenMicEnabled() ? 1 : 0);
 		g_audio_bridge.start(channel, resolveRelayHost(), resolveRelayPort());
 	} else if (subtype == 2 || (STUB_LOGIN_SUCCESS && subtype == 4 && status == 0)) {
 		// Logout ends the current account's sessions, so it must also stop the
 		// side-channel bridge instead of leaving capture attached to the old room.
+		clearParticipantEventTarget();
 		g_audio_bridge.stop();
 	} else if (subtype == 61) {
 		// connector_mute_local_mic (push-to-talk). Confirmed by direct
@@ -1149,7 +1246,10 @@ int issue(void* request, int* count) {
 		// dispatch table maps subtype 61 directly to a bare return
 		// (vivox-abi-findings.txt) -- so reading this field is purely for
 		// our own bookkeeping and carries no risk to the response itself.
-		g_audio_bridge.set_muted(read32(request, 0x38) != 0);
+		bool requestedMuted = read32(request, 0x38) != 0;
+		bool effectiveMuted = forceOpenMicEnabled() ? false : requestedMuted;
+		stubTracef("audio-bridge: mic-mute requested=%d effective=%d openMic=%d", requestedMuted ? 1 : 0, effectiveMuted ? 1 : 0, forceOpenMicEnabled() ? 1 : 0);
+		g_audio_bridge.set_muted(effectiveMuted);
 	}
 #endif
 	return result;
@@ -1198,6 +1298,7 @@ int vx_uninitialize() {
 	// to call even if the bridge was never started. Called before taking
 	// g_lock since stop() joins a thread and must not do so while holding a
 	// lock any other code path might need.
+	clearParticipantEventTarget();
 	g_audio_bridge.stop();
 #endif
 	std::unique_lock<Win32Lock> guard(g_lock);
@@ -1328,6 +1429,19 @@ int vx_stub_enqueue_event(std::uint32_t subtype) {
 	int result = enqueue(event, generation);
 	if (result != 0) destroyMessage(event);
 	return result;
+}
+
+int vx_stub_enqueue_participant_update(int speaking, double energy) {
+#if STUB_REAL_AUDIO
+	std::uint64_t generation = 0;
+	if (!currentGeneration(generation)) return 0x3F4;
+	return queueParticipantUpdatedEvent(generation, "test-group", "test-session",
+		"sip:test-participant@stub", speaking != 0, energy) ? 0 : -1;
+#else
+	(void)speaking;
+	(void)energy;
+	return 0x3F4;
+#endif
 }
 
 int vx_stub_enqueued_count() {

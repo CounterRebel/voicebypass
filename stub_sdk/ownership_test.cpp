@@ -185,7 +185,12 @@ int main(int argc, char** argv) {
 							// destructor frees exactly three non-null fields (+0x28
 							// group, +0x30 session, +0x38 URI), and drainMessages()
 							// below pops and destroys it along with the response.
-							if (STUB_SESSION_ADD_SUCCESS && STUB_PARTICIPANT_ADDED_SUCCESS && test.subtype == 8) expected += 3;
+							if (STUB_SESSION_ADD_SUCCESS && STUB_PARTICIPANT_ADDED_SUCCESS && test.subtype == 8) {
+								expected += 3;
+#if STUB_REAL_AUDIO
+								expected += 3;
+#endif
+							}
 							destroy(response);
 							drainMessages();
 						}
@@ -200,7 +205,12 @@ int main(int argc, char** argv) {
 					// Same accounting as the mode-1 branch above, but here
 					// vx_uninitialize drains and destroys the queued participant-
 					// added event instead of drainMessages().
-					if (STUB_SESSION_ADD_SUCCESS && STUB_PARTICIPANT_ADDED_SUCCESS && test.subtype == 8) expected += 3;
+					if (STUB_SESSION_ADD_SUCCESS && STUB_PARTICIPANT_ADDED_SUCCESS && test.subtype == 8) {
+						expected += 3;
+#if STUB_REAL_AUDIO
+						expected += 3;
+#endif
+					}
 				}
 				if (attachedCount() != attachmentsBefore + 1) correct = false;
 			}

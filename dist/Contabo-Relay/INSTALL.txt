@@ -1,0 +1,26 @@
+CONTABO WINDOWS VPS - UT4 VOICE RELAY
+
+1. Order a Windows VPS and connect with Remote Desktop (mstsc).
+2. Copy the complete Contabo-Relay folder to the VPS desktop.
+3. Right-click Install-Relay.ps1 and choose Run with PowerShell.
+   If that option is blocked, open PowerShell as Administrator and run:
+
+   Set-ExecutionPolicy -Scope Process Bypass
+   & "$env:USERPROFILE\Desktop\Contabo-Relay\Install-Relay.ps1"
+
+4. Paste the SAME 64-character relay key already installed on your UT4 PC.
+5. The installer copies the server, secures the key file, opens TCP 52020,
+   creates an automatic startup task, starts the relay, and verifies it listens.
+6. In the Contabo control panel, also allow inbound TCP 52020 if a cloud
+   firewall is enabled for the VPS.
+7. Copy Configure-UT4-Client.ps1 to each gaming PC and run it with PowerShell.
+   Enter the VPS public IPv4 and the same relay key on both PCs.
+8. Start UT4 from the new desktop shortcut named UT4 Voice Client. Do not use
+   the old UT4 Voice Host shortcut after moving the relay to the VPS.
+9. From either gaming PC, verify access with:
+
+   Test-NetConnection <VPS-IP> -Port 52020
+
+   TcpTestSucceeded must be True.
+
+Never send anyone the relay key, VPS password, or RDP credentials.

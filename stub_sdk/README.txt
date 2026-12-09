@@ -275,9 +275,11 @@ The first implementation is an isolated ABI surface test:
   request +0x38 (a 32-bit normalized bool) is read directly in issue() and
   forwarded to AudioBridge::set_muted(), which gates whether captured audio
   is encoded/sent (capture still drains so WASAPI/the accumulator never
-  fall behind) without touching the response -- that field's offset and the
-  fact the response is fully ignored by the plugin were confirmed by direct
-  disassembly of the installed plugin's own mute-setter function (plugin
+  fall behind). When VIVOX_FORCE_OPEN_MIC=1 is set, the bridge deliberately
+  ignores UT4's stale initial muted=true sync and remains unmuted; without
+  that opt-in, subtype 61 retains its normal PTT behavior. The field's offset
+  and the fact the response is fully ignored by the plugin were confirmed by
+  direct disassembly of the installed plugin's own mute-setter function (plugin
   RVA 0x1B420, which constructs the request via the imported
   vx_req_connector_mute_local_mic_create and writes the bool at +0x38 right
   before calling vx_issue_request). See build-status.txt for the full
@@ -572,12 +574,13 @@ A further build adds the synthesized participant-added event on top, with
 -DSTUB_SYNTHETIC_SUCCESS_RESPONSES=OFF in its own build directory
 (stub_sdk\build-participant). See the STUB_PARTICIPANT_ADDED_SUCCESS bullet
 earlier in this file and the matching build-status.txt entries for the audit
-rationale. Unlike the five flags before it, this is unit-tested only so far
-(all 6 isolated tests pass, including a dedicated assertion that the
-follow-up event is shaped correctly); it still needs its own automated
-safety probe and a guarded manual playthrough before being trusted to the
-same standard as STUB_CONNECTOR_CREATE_SUCCESS through
-STUB_TRANSMIT_ALL_SUCCESS.
+rationale. The participant-added event has now been live-verified against the
+real UT4 plugin: it was enqueued, dequeued and processed during an online match
+without a crash. A real-audio build also emits participant-updated events for
+the same local URI: one silent/current-user update immediately after join so
+UT4 can create its baseline microphone indicator, followed by speaking/energy
+transitions derived from captured microphone RMS level. The focused ABI test
+checks subtype 28 fields +0x40, +0x44, +0x50, +0x58 and +0x90.
 
 A further build adds the real audio bridge on top, with
 -DSTUB_CONNECTOR_CREATE_SUCCESS=ON -DSTUB_LOGIN_SUCCESS=ON

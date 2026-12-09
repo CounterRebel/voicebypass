@@ -1,6 +1,15 @@
 # Isolated Vivox-compatible export stub; never deploys or changes UT4 files.
 cmake_minimum_required(VERSION 3.20)
+if(POLICY CMP0091)
+  cmake_policy(SET CMP0091 NEW)
+endif()
 project(vivox_stub LANGUAGES CXX)
+# Statically link the MSVC runtime so the exported DLL has no dependency on
+# vcruntime/ucrt redistributable DLLs (or, worse, VS-only debug CRT DLLs like
+# MSVCP140D.dll) being present on a player's machine. This directly fixes the
+# "module could not be loaded by the OS" Vivox failure seen on machines
+# without Visual Studio installed.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 option(STUB_SYNTHETIC_SUCCESS_RESPONSES "Allow unsupported requests to report synthetic success for layout tests" OFF)
 option(STUB_CONNECTOR_CREATE_SUCCESS "Let connector-create (subtype 1) report real success, independent of STUB_SYNTHETIC_SUCCESS_RESPONSES" OFF)
@@ -38,7 +47,7 @@ if(MSVC)
 endif()
 
 add_executable(vivox_stub_test stub_test.cpp)
-target_compile_definitions(vivox_stub_test PRIVATE STUB_SYNTHETIC_SUCCESS_RESPONSES=$<BOOL:${STUB_SYNTHETIC_SUCCESS_RESPONSES}> STUB_CONNECTOR_CREATE_SUCCESS=$<BOOL:${STUB_CONNECTOR_CREATE_SUCCESS}> STUB_LOGIN_SUCCESS=$<BOOL:${STUB_LOGIN_SUCCESS}> STUB_GROUP_CREATE_SUCCESS=$<BOOL:${STUB_GROUP_CREATE_SUCCESS}> STUB_SESSION_ADD_SUCCESS=$<BOOL:${STUB_SESSION_ADD_SUCCESS}> STUB_TRANSMIT_ALL_SUCCESS=$<BOOL:${STUB_TRANSMIT_ALL_SUCCESS}> STUB_PARTICIPANT_ADDED_SUCCESS=$<BOOL:${STUB_PARTICIPANT_ADDED_SUCCESS}>)
+target_compile_definitions(vivox_stub_test PRIVATE STUB_SYNTHETIC_SUCCESS_RESPONSES=$<BOOL:${STUB_SYNTHETIC_SUCCESS_RESPONSES}> STUB_CONNECTOR_CREATE_SUCCESS=$<BOOL:${STUB_CONNECTOR_CREATE_SUCCESS}> STUB_LOGIN_SUCCESS=$<BOOL:${STUB_LOGIN_SUCCESS}> STUB_GROUP_CREATE_SUCCESS=$<BOOL:${STUB_GROUP_CREATE_SUCCESS}> STUB_SESSION_ADD_SUCCESS=$<BOOL:${STUB_SESSION_ADD_SUCCESS}> STUB_TRANSMIT_ALL_SUCCESS=$<BOOL:${STUB_TRANSMIT_ALL_SUCCESS}> STUB_PARTICIPANT_ADDED_SUCCESS=$<BOOL:${STUB_PARTICIPANT_ADDED_SUCCESS}> STUB_REAL_AUDIO=$<BOOL:${STUB_REAL_AUDIO}>)
 set_target_properties(vivox_stub_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES)
 if(MSVC)
   target_compile_options(vivox_stub_test PRIVATE /W4 /wd4392 /WX /EHsc)
@@ -75,7 +84,7 @@ if(MSVC)
 endif()
 
 add_executable(vivox_ownership_test ownership_test.cpp)
-target_compile_definitions(vivox_ownership_test PRIVATE STUB_SYNTHETIC_SUCCESS_RESPONSES=$<BOOL:${STUB_SYNTHETIC_SUCCESS_RESPONSES}> STUB_SESSION_ADD_SUCCESS=$<BOOL:${STUB_SESSION_ADD_SUCCESS}> STUB_PARTICIPANT_ADDED_SUCCESS=$<BOOL:${STUB_PARTICIPANT_ADDED_SUCCESS}>)
+target_compile_definitions(vivox_ownership_test PRIVATE STUB_SYNTHETIC_SUCCESS_RESPONSES=$<BOOL:${STUB_SYNTHETIC_SUCCESS_RESPONSES}> STUB_SESSION_ADD_SUCCESS=$<BOOL:${STUB_SESSION_ADD_SUCCESS}> STUB_PARTICIPANT_ADDED_SUCCESS=$<BOOL:${STUB_PARTICIPANT_ADDED_SUCCESS}> STUB_REAL_AUDIO=$<BOOL:${STUB_REAL_AUDIO}>)
 set_target_properties(vivox_ownership_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES)
 if(MSVC)
   target_compile_options(vivox_ownership_test PRIVATE /W4 /wd4392 /WX /EHsc)

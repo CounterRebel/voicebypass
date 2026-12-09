@@ -16,7 +16,13 @@ namespace voice_audio {
 class PlayoutQueue {
 public:
 	static constexpr std::size_t max_senders = DecoderBank::max_senders;
-	static constexpr std::size_t max_frames_per_sender = 4;
+	// 4 frames (80 ms) was found (2026-12-08 live test) to overflow almost
+	// immediately under normal network jitter/bursting, which used to tear
+	// down the entire bridge (see audio_bridge.h); now that overflow only
+	// drops the newest frame instead of killing the session, a slightly
+	// deeper buffer (200 ms) meaningfully reduces how often that happens
+	// without adding perceptible voice latency.
+	static constexpr std::size_t max_frames_per_sender = 10;
 
 	bool enqueue(voice_relay::ClientId sender, const std::vector<std::int16_t>& frame, std::string& error) {
 		if (sender == 0) { error = "sender ID must be nonzero"; return false; }

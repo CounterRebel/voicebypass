@@ -49,6 +49,7 @@ int main(int argc, char** argv) {
 	using Error = const char* (*)(unsigned int);
 	using Uninitialize = int (*)();
 	using EnqueueEvent = int (*)(unsigned int);
+	using EnqueueParticipantUpdate = int (*)(int, double);
 	using EnqueuedCount = int (*)();
 	using AttachedCleanCount = int (*)();
 	auto getConfig = resolve<Config>(library, "vx_get_default_config3");
@@ -62,6 +63,7 @@ int main(int argc, char** argv) {
 	auto error = resolve<Error>(library, "vx_get_error_string");
 	auto uninitialize = resolve<Uninitialize>(library, "vx_uninitialize");
 	auto enqueueEvent = resolve<EnqueueEvent>(library, "vx_stub_enqueue_event");
+	auto enqueueParticipantUpdate = resolve<EnqueueParticipantUpdate>(library, "vx_stub_enqueue_participant_update");
 	auto enqueuedCount = resolve<EnqueuedCount>(library, "vx_stub_enqueued_count");
 	auto attachedCleanCount = resolve<AttachedCleanCount>(library, "vx_stub_attached_clean_count");
 	using PendingNotifications = int (*)();
@@ -84,7 +86,7 @@ int main(int argc, char** argv) {
 			message = nullptr;
 		}
 	};
-	if (!getConfig || !initialize || !createConnector || !issue || !legacyIssue || !getMessage || !destroy || !duplicate || !error || !uninitialize || !enqueueEvent || !enqueuedCount || !attachedCleanCount || !pendingNotifications) {
+	if (!getConfig || !initialize || !createConnector || !issue || !legacyIssue || !getMessage || !destroy || !duplicate || !error || !uninitialize || !enqueueEvent || !enqueueParticipantUpdate || !enqueuedCount || !attachedCleanCount || !pendingNotifications) {
 		FreeLibrary(library); return 1;
 	}
 	unsigned char config[0x218]{};
@@ -326,6 +328,24 @@ int main(int argc, char** argv) {
 					} else {
 						one = false;
 					}
+#if STUB_REAL_AUDIO
+					void* initialUpdate = nullptr;
+					bool gotInitialUpdate = getMessage(&initialUpdate) == 0 && initialUpdate != nullptr;
+					if (gotInitialUpdate) {
+						auto* updateBytes = static_cast<unsigned char*>(initialUpdate);
+						std::uint32_t updateKind = 0, updateSubtype = 0, updateSpeaking = 1, updateFlags = 0, currentUser = 0;
+						std::memcpy(&updateKind, updateBytes, sizeof(updateKind));
+						std::memcpy(&updateSubtype, updateBytes + 0x18, sizeof(updateSubtype));
+						std::memcpy(&updateSpeaking, updateBytes + 0x44, sizeof(updateSpeaking));
+						std::memcpy(&updateFlags, updateBytes + 0x58, sizeof(updateFlags));
+						std::memcpy(&currentUser, updateBytes + 0x90, sizeof(currentUser));
+						one = one && updateKind == 3 && updateSubtype == 28 && updateSpeaking == 0 &&
+							(updateFlags & 1) != 0 && currentUser == 1;
+						destroy(initialUpdate);
+					} else {
+						one = false;
+					}
+#endif
 				}
 			} else if (STUB_CONNECTOR_CREATE_SUCCESS && STUB_LOGIN_SUCCESS && STUB_GROUP_CREATE_SUCCESS && STUB_SESSION_ADD_SUCCESS && STUB_TRANSMIT_ALL_SUCCESS && subtypes[i] == 14) {
 				one = one && status == 0 && errorCode == 0;
@@ -400,6 +420,35 @@ int main(int argc, char** argv) {
 	}
 	std::printf("%s: account, media, text, participant, completion, and hot-swap event shapes\n", eventOk ? "PASS" : "FAIL");
 	if (!eventOk) ++failures;
+	bool participantUpdateOk = enqueueParticipantUpdate(1, 0.25) == 0;
+	void* participantUpdate = nullptr;
+	if (participantUpdateOk) participantUpdateOk = getMessage(&participantUpdate) == 0 && participantUpdate != nullptr;
+	if (participantUpdate) {
+		auto* bytes = static_cast<unsigned char*>(participantUpdate);
+		std::uint32_t updateKind = 0, updateSubtype = 0, muted = 1, speaking = 0, flags = 0, currentUser = 0;
+		double energyValue = 0.0;
+		void* group = nullptr;
+		void* session = nullptr;
+		void* uri = nullptr;
+		std::memcpy(&updateKind, bytes, sizeof(updateKind));
+		std::memcpy(&updateSubtype, bytes + 0x18, sizeof(updateSubtype));
+		std::memcpy(&group, bytes + 0x28, sizeof(group));
+		std::memcpy(&session, bytes + 0x30, sizeof(session));
+		std::memcpy(&uri, bytes + 0x38, sizeof(uri));
+		std::memcpy(&muted, bytes + 0x40, sizeof(muted));
+		std::memcpy(&speaking, bytes + 0x44, sizeof(speaking));
+		std::memcpy(&energyValue, bytes + 0x50, sizeof(energyValue));
+		std::memcpy(&flags, bytes + 0x58, sizeof(flags));
+		std::memcpy(&currentUser, bytes + 0x90, sizeof(currentUser));
+		participantUpdateOk = participantUpdateOk && updateKind == 3 && updateSubtype == 28 && group && session && uri &&
+			std::strcmp(static_cast<const char*>(group), "test-group") == 0 &&
+			std::strcmp(static_cast<const char*>(session), "test-session") == 0 &&
+			std::strcmp(static_cast<const char*>(uri), "sip:test-participant@stub") == 0 &&
+			muted == 0 && speaking == 1 && energyValue == 0.25 && (flags & 1) != 0 && currentUser == 1;
+		destroy(participantUpdate);
+	}
+	std::printf("%s: participant speaking-update ABI fields\n", participantUpdateOk ? "PASS" : "FAIL");
+	if (!participantUpdateOk) ++failures;
 	eventOk = enqueueEvent(0) == 0x3F0;
 	std::printf("%s: invalid synthetic event rejected\n", eventOk ? "PASS" : "FAIL");
 	if (!eventOk) ++failures;

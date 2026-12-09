@@ -1,6 +1,7 @@
 LIBRARY vivoxsdk_x64
 EXPORTS
     vx_stub_enqueue_event
+    vx_stub_enqueue_participant_update
     vx_stub_enqueued_count
     vx_stub_attached_clean_count
     vx_stub_owned_field_clean_count

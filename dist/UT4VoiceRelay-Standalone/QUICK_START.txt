@@ -1,0 +1,151 @@
+╔═══════════════════════════════════════════════════════════════════╗
+║                                                                   ║
+║            UT4 VOICE RELAY - QUICK START CARD                    ║
+║                                                                   ║
+╚═══════════════════════════════════════════════════════════════════╝
+
+
+📦 WHAT YOU HAVE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+A complete voice chat system for Unreal Tournament 4
+
+• Works on local networks (same house/building)
+• Works over internet (different states/countries)
+• No subscription needed
+• No third-party services
+• All files included - just extract and run
+
+
+⚡ QUICKEST SETUP (5 MINUTES)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+1. Extract the folder to your computer
+
+2. Double-click: UT4VoiceRelay-Installer.exe
+
+3. Choose:
+   • 1 (Host) = You run the relay
+   • 2 (Client) = You connect to someone's relay
+
+4. For CLIENT: Enter the relay server IP when asked
+
+5. Launch Unreal Tournament 4
+
+✓ Done! Voice works!
+
+
+🎛️ IF YOU'RE THE HOST (Running the relay)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+After running installer:
+
+1. Port forward port 52020 on your router
+   • Router: 192.168.0.1 or 192.168.1.1
+   • Forward port 52020 to your computer
+   • Save and restart router
+
+2. Start the relay server:
+   cd "C:\Program Files\UT4VoiceRelay"
+   relay_server.exe 52020 0.0.0.0
+
+3. Keep it running while playing
+
+4. Give other players:
+   • This folder (UT4VoiceRelay-Standalone)
+   • Your relay IP address
+
+
+👥 IF YOU'RE A CLIENT (Connecting to relay)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+After running installer:
+
+1. Enter the relay server IP when prompted
+   (Ask the HOST for their IP)
+
+2. Launch Unreal Tournament 4
+
+3. Voice automatically connects
+
+That's it!
+
+
+📂 FILES IN THIS PACKAGE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+UT4VoiceRelay-Installer.exe    ← Run this!
+relay_server.exe               (For HOST mode)
+vivoxsdk_x64.dll               (Voice system)
+README.txt                      (This folder's guide)
+QUICKSTART.md                   (Full quick start)
+HOST_vs_CLIENT.md               (Network details)
+
+
+✅ VERIFICATION
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+HOST MODE - Relay is running:
+   Open Command Prompt:
+   netstat -an | findstr 52020
+
+   Should show:
+   TCP    0.0.0.0:52020    0.0.0.0:0    LISTENING
+
+CLIENT MODE - Installer configured:
+   Just run the game and test voice
+
+
+🔧 TROUBLESHOOTING
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+❌ "Cannot connect"
+   → Make sure relay is running (HOST only)
+   → Check port forwarding on router
+   → Run installer as Administrator
+
+❌ "Works at home but not over internet"
+   → Port forwarding not working
+   → Restart your router
+   → Check port 52020 is forwarded to your computer
+   → Some ISPs block this port - try asking them
+
+❌ "Voice keeps disconnecting"
+   → Restart relay server
+   → Restart your router
+   → Check internet connection stability
+
+
+📞 GETTING HELP
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Read these files for detailed help:
+
+• README.txt          ← Full guide for this folder
+• QUICKSTART.md       ← Detailed quick start
+• HOST_vs_CLIENT.md   ← Network setup & modes
+
+
+💡 TIPS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+✓ You can extract this folder anywhere
+✓ You can share this entire folder with other players
+✓ Relay server can run on any computer (not just gaming PC)
+✓ For internet play, only HOST needs port forwarding
+✓ CLIENT mode has zero configuration - just run installer
+
+
+🎮 YOU'RE READY!
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Extract this folder and double-click the installer.
+
+No folders, no special paths, no downloads needed.
+
+Everything you need is here.
+
+Enjoy UT4 with working voice chat! 🎉
+
+
+═══════════════════════════════════════════════════════════════════

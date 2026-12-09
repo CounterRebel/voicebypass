@@ -1,0 +1,158 @@
+# UT4 Voice Relay - Quick Reference Card
+
+```
+╔════════════════════════════════════════════════════════════════╗
+║                 UNREAL TOURNAMENT 4 VOICE RELAY                ║
+║                     INTERNET PLAY SETUP                        ║
+╚════════════════════════════════════════════════════════════════╝
+
+HOST INFORMATION
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Relay Server Location:  158.120.66.6:52020
+Host Mode:              Active
+Configuration:         Internet (Multi-State)
+Port Forwarding:        Required on host router
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+
+FOR PLAYERS (CLIENT SETUP)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Step 1: Download
+   Get: UT4VoiceRelay-Installer.exe
+   Or:  Full dist\UT4VoiceRelay folder
+
+Step 2: Run Installer
+   • Double-click UT4VoiceRelay-Installer.exe
+   • Choose: 2 (Client)
+   • Enter relay IP: 158.120.66.6
+   • Press Enter
+   • Done!
+
+Step 3: Launch Game
+   • Start Unreal Tournament 4 normally
+   • Join any game
+   • Voice chat works automatically!
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+
+FOR HOST (YOU)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Step 1: Run Installer
+   • Double-click UT4VoiceRelay-Installer.exe
+   • Choose: 1 (Host)
+   • Done!
+
+Step 2: Port Forward Your Router (IMPORTANT!)
+   Your IP:  192.168.0.124
+   Router:   192.168.0.1 or 192.168.1.1
+   Forward:  Port 52020 → 192.168.0.124:52020
+
+Step 3: Start Relay
+   • Open Command Prompt
+   • Run: C:\Program Files\UT4VoiceRelay\relay_server.exe 52020 0.0.0.0
+   • Should show: [INFO] Relay listening on 0.0.0.0:52020
+
+Step 4: Share This With Players
+
+   ┌──────────────────────────────────────┐
+   │    RELAY SERVER INFORMATION          │
+   ├──────────────────────────────────────┤
+   │  Address: 158.120.66.6:52020         │
+   │  Port: 52020                         │
+   │                                      │
+   │  Setup: Run installer, choose        │
+   │  CLIENT mode, enter IP above         │
+   └──────────────────────────────────────┘
+
+Step 5: Keep Relay Running
+   • Leave relay_server.exe running while playing
+   • Minimize or background it
+   • If it crashes, restart it
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+
+TROUBLESHOOTING
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+❌ Players can't connect
+   → Check relay is running
+   → Verify port forwarding on router
+   → Restart relay if stalled
+   → Check Windows Firewall allows relay_server.exe
+
+❌ Connection drops frequently
+   → Restart relay_server.exe
+   → Check internet stability (ping 8.8.8.8)
+   → Restart router if needed
+
+❌ Audio not working
+   → Check game volume settings
+   → Verify microphone is working (System Settings)
+   → Restart game and relay
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+
+QUICK COMMANDS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Check relay is listening:
+   netstat -an | findstr 52020
+
+Test connection (from another computer):
+   Test-NetConnection -ComputerName 158.120.66.6 -Port 52020
+
+Restart relay:
+   1. Stop relay_server.exe
+   2. Wait 5 seconds
+   3. Start relay_server.exe again
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+
+FILES IN PACKAGE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+UT4VoiceRelay-Installer.exe    Main installer (run this!)
+relay_server.exe               Relay server (host only)
+vivoxsdk_x64.dll               Voice SDK replacement
+QUICKSTART.md                  Quick start guide
+HOST_vs_CLIENT.md              Detailed setup guide
+INSTALLER_README.md            Installer documentation
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+
+TECHNICAL DETAILS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Protocol:         TCP
+Port:             52020
+Encryption:       AES-256
+Audio Codec:      Opus
+Network:          Internet (Multi-State)
+Installation:     Automatic
+Configuration:    Via environment variables
+Key Storage:      %LOCALAPPDATA%\UT4VoiceRelay\
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+
+For detailed help, see:
+  • QUICKSTART.md - Start here!
+  • HOST_vs_CLIENT.md - Full network setup
+  • INSTALLER_README.md - Installation details
+  • INTERNET_PLAY_SETUP.md - Internet configuration
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+```
+
+---
+
+**Print this card and share with players!**
+
+It has everything they need to get voice working.
