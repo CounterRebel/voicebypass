@@ -6,12 +6,20 @@ our own relay instead of the discontinued Vivox service.
 
 ## Current status
 
-The project has reached a working local-test stage:
+The project has reached a working local-test stage and the latest pass includes
+several critical usability fixes:
 
 - The replacement `vivoxsdk_x64.dll` builds and loads in the UT4 Vivox plugin
   path.
-- The relay supports channel membership, voice routing, and participant
-  departure handling.
+- Push-to-talk behavior has been corrected so the mic is not forced open and the
+  client honors the actual PTT state.
+- Match-room and team-color routing logic is in place so voice is properly
+  scoped for the active game mode.
+- In-game per-player mute is supported through the Vivox-compatible request
+  path; the participant-mute request now succeeds and suppresses only that
+  player's playback locally.
+- The relay supports channel membership, voice routing, participant departure
+  handling, and authenticated session lifecycle management.
 - The relay client and server perform mutual authentication with a 256-bit
   pre-shared key.
 - Relay traffic is encrypted and tamper-protected with AES-256-GCM.
@@ -74,27 +82,32 @@ build and test commands.
 
 ## What still needs to be done
 
-1. **Master-server/admin review**
+1. **Final external validation**
+   Run a live external test with the updated PTT, per-player mute, and room/team
+   scoping behavior to verify the user experience matches expectations in a real
+   UT4 match.
+
+2. **Master-server/admin review**
    Timiimit or another administrator of the UT4 master-server infrastructure
    needs to review the project and decide whether a relay can run on suitable
    reachable infrastructure. The relay is a separate process; it does not
    need to be embedded in the master-server web application.
 
-2. **Reachable relay host**
+3. **Reachable relay host**
    A host with a directly reachable TCP port is needed for testing outside a
    local network. A normal Cloudflare-proxied website hostname cannot carry
    this raw TCP relay connection. A direct IP or DNS-only hostname is needed.
 
-3. **Wider multiplayer testing**
+4. **Wider multiplayer testing**
    Test several players at once, different network types, firewall setups,
    reconnects, key failures, channel changes, device selection, push-to-talk,
    and long-running sessions.
 
-4. **Packaging and support hardening**
+5. **Packaging and support hardening**
    Improve automatic configuration, diagnostics, recovery after relay failure,
    key rotation procedures, and installation/rollback experience.
 
-5. **Production decisions**
+6. **Production decisions**
    Before public release, decide who operates the relay, how access is granted,
    how abuse is handled, how updates are distributed, and whether the project
    remains closed or opens selected components.
