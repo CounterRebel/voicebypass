@@ -329,7 +329,7 @@ private:
 						// voice over an unreliable transport is expected to lose
 						// occasional frames.
 						char displayName[64] = "Player";
-						std::uint8_t color = 0;
+						std::uint8_t color = 0xFF;
 						if (identity_hook) identity_hook(displayName, sizeof(displayName), &color);
 						std::size_t nameLength = strnlen_s(displayName, sizeof(displayName));
 						std::vector<std::uint8_t> wirePacket;
@@ -405,7 +405,7 @@ private:
 				voice_relay::SessionEvent decodedEvent = event;
 				if (event.kind == voice_relay::SessionEvent::Kind::audio) {
 					bool remoteSpeaking = true;
-					std::uint8_t remoteColor = 0;
+					std::uint8_t remoteColor = 0xFF;
 					std::string remoteName = "Player";
 					if (event.audio.size() > 8 && event.audio[0] == 'V' && event.audio[1] == 'B' &&
 						event.audio[2] == 'V' && event.audio[3] == '1') {
@@ -427,7 +427,7 @@ private:
 					if (remote_activity_hook) remote_activity_hook(event.sender, remoteSpeaking, 1.0,
 						remoteColor, remoteName.c_str());
 				} else if (event.kind == voice_relay::SessionEvent::Kind::sender_departed && remote_activity_hook) {
-					remote_activity_hook(event.sender, false, 0.0, 0, "");
+					remote_activity_hook(event.sender, false, 0.0, 0xFF, "");
 				}
 				if (!receiver.handle(decodedEvent, session.channel(), handleError)) {
 					if (log_hook) log_hook(("audio-bridge: receiver.handle dropped event: " + handleError).c_str());

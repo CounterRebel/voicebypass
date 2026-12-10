@@ -392,8 +392,10 @@ LONG resolveWireSpeakerColor() {
 }
 
 LONG resolveLocalSpeakerColor() {
-	LONG color = resolveWireSpeakerColor();
-	return color == vb_mic_overlay::color_unknown ? vb_mic_overlay::color_yellow : color;
+	// Team=255 is genuinely unknown during initial match assignment. Keep that
+	// state visible to the overlay instead of pretending it is free-for-all;
+	// the relay treats unknown as permissive until a real team is observed.
+	return resolveWireSpeakerColor();
 }
 
 std::wstring resolveDisplayName() {

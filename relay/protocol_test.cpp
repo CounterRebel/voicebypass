@@ -63,9 +63,13 @@ int main() {
 	Frame redVoice{p::audio, {'V','B','V','1',1,1,0,0,0xAA}};
 	Frame blueVoice{p::audio, {'V','B','V','1',2,1,0,0,0xBB}};
 	Frame yellowVoice{p::audio, {'V','B','V','1',0,1,0,0,0xCC}};
+	Frame unknownVoice{p::audio, {'V','B','V','1',p::color_unknown,1,0,0,0xDD}};
 	teams.process(12, blueVoice);
 	teams.process(10, redVoice);
 	teams.process(11, redVoice);
+	auto unknownPermissive = teams.process(10, unknownVoice);
+	check(unknownPermissive.status == p::Status::ok && unknownPermissive.deliveries.size() == 2,
+		"unknown initial team keeps voice permissive while assignment is unresolved");
 	auto redOnly = teams.process(10, redVoice);
 	auto noCrossTeam = teams.process(12, blueVoice);
 	check(redOnly.deliveries.size() == 1 && redOnly.deliveries[0].recipient == 11 &&

@@ -65,6 +65,7 @@ struct OverlaySpeaker {
 COLORREF SpeakerColor(LONG color) {
 	if (color == vb_mic_overlay::color_red) return RGB(235, 65, 65);
 	if (color == vb_mic_overlay::color_blue) return RGB(70, 145, 255);
+	if (color == vb_mic_overlay::color_unknown) return RGB(170, 170, 170);
 	return RGB(245, 205, 55);
 }
 
