@@ -50,6 +50,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="src\core.cpp" />
+    <ClCompile Include="src\d3d_overlay.cpp" />
     <ClCompile Include="src\hooks.cpp" />
     <ClCompile Include="src\proxy.cpp" />
     <ClCompile Include="third_party\MinHook\src\hook.c" />
@@ -132,6 +133,7 @@
     <ClInclude Include="audio\receiver.h" />
     <ClInclude Include="audio\stub_receiver.h" />
     <ClInclude Include="audio\wasapi_stream.h" />
+    <ClInclude Include="mic_overlay_shared.h" />
     <ClInclude Include="relay\client.h" />
     <ClInclude Include="relay\framing.h" />
     <ClInclude Include="relay\protocol.h" />
@@ -142,8 +144,6 @@
     <ClInclude Include="stub_sdk\audio_bridge.h" />
     <ClInclude Include="stub_sdk\relay_bridge.h" />
     <ClInclude Include="stub_sdk\relay_media_api.h" />
-  </ItemGroup>
-  <ItemGroup>
   </ItemGroup>
   <PropertyGroup>
     <LocalDebuggerCommand>C:\Program Files\UnrealTournament\Engine\Binaries\Win64\UE4-Win64-Shipping.exe</LocalDebuggerCommand>

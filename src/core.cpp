@@ -45,6 +45,7 @@ DWORD WINAPI PollThread(LPVOID) {
     OpenLog();
     VB_LOG("[init] built %s %s", __DATE__, __TIME__);
     MH_Initialize();
+    VbInstallMicOverlay();
     for (int i = 0; i < 2400; ++i) {
         HMODULE m = GetModuleHandleW(L"UE4-Vivox-Win64-Shipping.dll");
         if (m) { g_vivoxModule = m; g_vivoxBase = (uintptr_t)m; VbInstallHooks(); break; }

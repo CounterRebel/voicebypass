@@ -5,6 +5,7 @@
 void VbLog(const char* fmt, ...);
 void VbLoadSettings(void);
 void VbInstallHooks(void);
+void VbInstallMicOverlay(void);
 #define VB_LOG(fmt, ...) VbLog(fmt, ##__VA_ARGS__)
 
 extern HMODULE   g_vivoxModule;

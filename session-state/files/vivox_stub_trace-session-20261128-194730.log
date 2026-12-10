@@ -1,0 +1,141 @@
+[18:32:48.479 tid=1268] vx_initialize3: config=000000CD27CCEBA0 size=536
+[18:32:48.479 tid=1268] ensureNotifyThreadStarted: CreateThread -> handle=0000000000001744
+[18:32:48.479 tid=1268] vx_initialize3: success context=000002144A6F9BA0 notify=00007FF84B64E200 generation=1
+[18:32:48.479 tid=33680] notify-thread: started
+[18:32:48.480 tid=1268] issue: request=0000021427190DB0 kind=1 subtype=88
+[18:32:48.481 tid=1268] real-device: capture=1 role=0 id={0.0.1.00000000}.{420b61d0-9911-47d1-8e39-128a63daa09e} name=Microphone (Logitech G733 Gaming Headset)
+[18:32:48.481 tid=1268] real-device: capture=1 role=2 id={0.0.1.00000000}.{420b61d0-9911-47d1-8e39-128a63daa09e} name=Microphone (Logitech G733 Gaming Headset)
+[18:32:48.482 tid=1268] device-enum: subtype=88 system=Microphone (Logitech G733 Gaming Headset) comm=Microphone (Logitech G733 Gaming Headset) unconditional=Microphone (Logitech G733 Gaming Headset) list[0]=Microphone (Logitech G733 Gaming Headset)
+[18:32:48.482 tid=1268] issue: subtype=88 response=00000214413AED90 status=0x1C=0
+[18:32:48.482 tid=1268] enqueue: kind=2 subtype=88 issued_response=1 notify=queued
+[18:32:48.482 tid=1268] vx_issue_request3: request=0000021427190DB0 -> result=0 count=1
+[18:32:48.482 tid=33680] notify-thread: invoking pf_on_message(ctx=000002144A6F9BA0)
+[18:32:48.482 tid=1268] issue: request=00000214415F3560 kind=1 subtype=87
+[18:32:48.483 tid=33680] notify-thread: pf_on_message returned
+[18:32:48.483 tid=1268] real-device: capture=0 role=0 id={0.0.0.00000000}.{022bd41b-a796-42e4-aa10-d47cbdc10350} name=Speakers (Logitech G733 Gaming Headset)
+[18:32:48.484 tid=1268] real-device: capture=0 role=2 id={0.0.0.00000000}.{022bd41b-a796-42e4-aa10-d47cbdc10350} name=Speakers (Logitech G733 Gaming Headset)
+[18:32:48.484 tid=1268] device-enum: subtype=87 system=Speakers (Logitech G733 Gaming Headset) comm=Speakers (Logitech G733 Gaming Headset) unconditional=Speakers (Logitech G733 Gaming Headset) list[0]=Speakers (Logitech G733 Gaming Headset)
+[18:32:48.484 tid=1268] issue: subtype=87 response=00000214413AFAA0 status=0x1C=0
+[18:32:48.484 tid=1268] enqueue: kind=2 subtype=87 issued_response=1 notify=queued
+[18:32:48.484 tid=1268] vx_issue_request3: request=00000214415F3560 -> result=0 count=2
+[18:32:48.484 tid=33680] notify-thread: invoking pf_on_message(ctx=000002144A6F9BA0)
+[18:32:48.484 tid=33680] notify-thread: pf_on_message returned
+[18:32:48.484 tid=1268] vx_get_message: dequeued kind=2 subtype=88
+[18:32:48.485 tid=1268] vx_get_message: dequeued kind=2 subtype=87
+[18:32:48.585 tid=1268] issue: request=0000021441C4FF50 kind=1 subtype=1
+[18:32:48.585 tid=1268] issue: subtype=1 response=0000021441A6E9F0 status=0x1C=0
+[18:32:48.586 tid=1268] enqueue: kind=2 subtype=1 issued_response=1 notify=queued
+[18:32:48.586 tid=1268] vx_issue_request3: request=0000021441C4FF50 -> result=0 count=1
+[18:32:48.586 tid=33680] notify-thread: invoking pf_on_message(ctx=000002144A6F9BA0)
+[18:32:48.586 tid=33680] notify-thread: pf_on_message returned
+[18:32:57.501 tid=1268] vx_get_message: dequeued kind=2 subtype=1
+[18:33:23.958 tid=1268] issue: request=00000215037A5C60 kind=1 subtype=131
+[18:33:23.959 tid=1268] issue: subtype=131 response=0000021458D913E0 status=0x1C=0
+[18:33:23.959 tid=1268] enqueue: kind=2 subtype=131 issued_response=1 notify=queued
+[18:33:23.959 tid=1268] vx_issue_request3: request=00000215037A5C60 -> result=0 count=1
+[18:33:23.959 tid=33680] notify-thread: invoking pf_on_message(ctx=000002144A6F9BA0)
+[18:33:23.959 tid=33680] notify-thread: pf_on_message returned
+[18:33:23.992 tid=1268] vx_get_message: dequeued kind=2 subtype=131
+[18:33:23.992 tid=1268] issue: request=0000021441498490 kind=1 subtype=6
+[18:33:23.992 tid=1268] issue: subtype=6 response=0000021503276EB0 status=0x1C=0
+[18:33:23.992 tid=1268] enqueue: kind=2 subtype=6 issued_response=1 notify=queued
+[18:33:23.992 tid=1268] vx_issue_request3: request=0000021441498490 -> result=0 count=1
+[18:33:23.992 tid=33680] notify-thread: invoking pf_on_message(ctx=000002144A6F9BA0)
+[18:33:23.992 tid=1268] issue: request=0000021458D35E90 kind=1 subtype=8
+[18:33:23.993 tid=1268] issue: subtype=8 response=0000021503276FD0 status=0x1C=0
+[18:33:23.993 tid=1268] enqueue: kind=2 subtype=8 issued_response=1 notify=queued
+[18:33:23.993 tid=33680] notify-thread: pf_on_message returned
+[18:33:23.993 tid=33680] notify-thread: invoking pf_on_message(ctx=000002144A6F9BA0)
+[18:33:23.993 tid=33680] notify-thread: pf_on_message returned
+[18:33:23.993 tid=1268] audio-bridge: starting channel=S3 host=127.0.0.1 port=52020
+[18:33:23.993 tid=1268] vx_issue_request3: request=0000021458D35E90 -> result=0 count=2
+[18:33:23.993 tid=1268] issue: request=00000215032AA150 kind=1 subtype=14
+[18:33:23.994 tid=1268] issue: subtype=14 response=00000215032AA2D0 status=0x1C=0
+[18:33:23.994 tid=1268] enqueue: kind=2 subtype=14 issued_response=1 notify=queued
+[18:33:23.994 tid=1268] vx_issue_request3: request=00000215032AA150 -> result=0 count=3
+[18:33:23.994 tid=33680] notify-thread: invoking pf_on_message(ctx=000002144A6F9BA0)
+[18:33:23.994 tid=1268] vx_get_message: dequeued kind=2 subtype=6
+[18:33:23.994 tid=33680] notify-thread: pf_on_message returned
+[18:33:23.994 tid=1268] vx_get_message: dequeued kind=2 subtype=8
+[18:33:23.994 tid=1268] vx_get_message: dequeued kind=2 subtype=14
+[18:33:24.007 tid=336] audio-bridge: FAILED: join-tick: relay closed the connection
+[18:52:42.654 tid=1268] issue: request=0000021529389AD0 kind=1 subtype=4
+[18:52:42.654 tid=1268] issue: subtype=4 response=000002152938A1D0 status=0x1C=0
+[18:52:42.654 tid=1268] enqueue: kind=2 subtype=4 issued_response=1 notify=queued
+[18:52:42.654 tid=1268] vx_issue_request3: request=0000021529389AD0 -> result=0 count=1
+[18:52:42.655 tid=33680] notify-thread: invoking pf_on_message(ctx=000002144A6F9BA0)
+[18:52:42.655 tid=33680] notify-thread: pf_on_message returned
+[18:52:42.661 tid=1268] vx_get_message: dequeued kind=2 subtype=4
+[18:52:49.085 tid=1268] issue: request=000002150F70FB30 kind=1 subtype=131
+[18:52:49.086 tid=1268] issue: subtype=131 response=00000215B831EFB0 status=0x1C=0
+[18:52:49.086 tid=1268] enqueue: kind=2 subtype=131 issued_response=1 notify=queued
+[18:52:49.086 tid=1268] vx_issue_request3: request=000002150F70FB30 -> result=0 count=1
+[18:52:49.086 tid=33680] notify-thread: invoking pf_on_message(ctx=000002144A6F9BA0)
+[18:52:49.086 tid=33680] notify-thread: pf_on_message returned
+[18:52:49.104 tid=1268] vx_get_message: dequeued kind=2 subtype=131
+[18:52:49.104 tid=1268] issue: request=00000215C747D7F0 kind=1 subtype=6
+[18:52:49.104 tid=1268] issue: subtype=6 response=00000215991C0400 status=0x1C=0
+[18:52:49.104 tid=1268] enqueue: kind=2 subtype=6 issued_response=1 notify=queued
+[18:52:49.104 tid=1268] vx_issue_request3: request=00000215C747D7F0 -> result=0 count=1
+[18:52:49.104 tid=1268] issue: request=0000021458D35C50 kind=1 subtype=8
+[18:52:49.104 tid=1268] issue: subtype=8 response=00000215991BF950 status=0x1C=0
+[18:52:49.105 tid=1268] enqueue: kind=2 subtype=8 issued_response=1 notify=queued
+[18:52:49.105 tid=33680] notify-thread: invoking pf_on_message(ctx=000002144A6F9BA0)
+[18:52:49.105 tid=1268] audio-bridge: starting channel=S6 host=127.0.0.1 port=52020
+[18:52:49.105 tid=33680] notify-thread: pf_on_message returned
+[18:52:49.105 tid=33680] notify-thread: invoking pf_on_message(ctx=000002144A6F9BA0)
+[18:52:49.105 tid=33680] notify-thread: pf_on_message returned
+[18:52:49.105 tid=1268] vx_issue_request3: request=0000021458D35C50 -> result=0 count=2
+[18:52:49.106 tid=1268] issue: request=00000215101BB860 kind=1 subtype=14
+[18:52:49.106 tid=1268] issue: subtype=14 response=00000215101BBB60 status=0x1C=0
+[18:52:49.106 tid=1268] enqueue: kind=2 subtype=14 issued_response=1 notify=queued
+[18:52:49.106 tid=1268] vx_issue_request3: request=00000215101BB860 -> result=0 count=3
+[18:52:49.106 tid=33680] notify-thread: invoking pf_on_message(ctx=000002144A6F9BA0)
+[18:52:49.106 tid=33680] notify-thread: pf_on_message returned
+[18:52:49.106 tid=1268] vx_get_message: dequeued kind=2 subtype=6
+[18:52:49.107 tid=1268] vx_get_message: dequeued kind=2 subtype=8
+[18:52:49.107 tid=1268] vx_get_message: dequeued kind=2 subtype=14
+[18:52:49.130 tid=12544] audio-bridge: FAILED: join-tick: relay closed the connection
+[18:52:56.500 tid=1268] issue: request=00000215293890D0 kind=1 subtype=4
+[18:52:56.501 tid=1268] issue: subtype=4 response=00000215293897D0 status=0x1C=0
+[18:52:56.501 tid=1268] enqueue: kind=2 subtype=4 issued_response=1 notify=queued
+[18:52:56.501 tid=1268] vx_issue_request3: request=00000215293890D0 -> result=0 count=1
+[18:52:56.501 tid=33680] notify-thread: invoking pf_on_message(ctx=000002144A6F9BA0)
+[18:52:56.501 tid=33680] notify-thread: pf_on_message returned
+[18:52:57.069 tid=1268] vx_get_message: dequeued kind=2 subtype=4
+[18:54:27.886 tid=1268] issue: request=00000215101BA9E0 kind=1 subtype=2
+[18:54:27.886 tid=1268] issue: subtype=2 response=0000021588F5D310 status=0x1C=0
+[18:54:27.886 tid=1268] enqueue: kind=2 subtype=2 issued_response=1 notify=queued
+[18:54:27.886 tid=1268] vx_issue_request3: request=00000215101BA9E0 -> result=0 count=1
+[18:54:27.886 tid=1268] vx_get_message: dequeued kind=2 subtype=2
+[18:54:27.886 tid=33680] notify-thread: invoking pf_on_message(ctx=000002144A6F9BA0)
+[18:54:27.887 tid=33680] notify-thread: pf_on_message returned
+[19:46:36.580 tid=9580] vx_initialize3: config=0000000410ECEE80 size=536
+[19:46:36.581 tid=9580] ensureNotifyThreadStarted: CreateThread -> handle=00000000000010BC
+[19:46:36.581 tid=9580] vx_initialize3: success context=000001B20A399BA0 notify=00007FFD221BE200 generation=1
+[19:46:36.581 tid=43164] notify-thread: started
+[19:46:36.581 tid=9580] issue: request=000001B20369A130 kind=1 subtype=88
+[19:46:36.582 tid=9580] real-device: capture=1 role=0 id={0.0.1.00000000}.{420b61d0-9911-47d1-8e39-128a63daa09e} name=Microphone (Logitech G733 Gaming Headset)
+[19:46:36.583 tid=9580] real-device: capture=1 role=2 id={0.0.1.00000000}.{420b61d0-9911-47d1-8e39-128a63daa09e} name=Microphone (Logitech G733 Gaming Headset)
+[19:46:36.583 tid=9580] device-enum: subtype=88 system=Microphone (Logitech G733 Gaming Headset) comm=Microphone (Logitech G733 Gaming Headset) unconditional=Microphone (Logitech G733 Gaming Headset) list[0]=Microphone (Logitech G733 Gaming Headset)
+[19:46:36.583 tid=9580] issue: subtype=88 response=000001B203372880 status=0x1C=0
+[19:46:36.583 tid=9580] enqueue: kind=2 subtype=88 issued_response=1 notify=queued
+[19:46:36.583 tid=9580] vx_issue_request3: request=000001B20369A130 -> result=0 count=1
+[19:46:36.583 tid=43164] notify-thread: invoking pf_on_message(ctx=000001B20A399BA0)
+[19:46:36.583 tid=9580] issue: request=000001B20369CCB0 kind=1 subtype=87
+[19:46:36.584 tid=43164] notify-thread: pf_on_message returned
+[19:46:36.584 tid=9580] real-device: capture=0 role=0 id={0.0.0.00000000}.{022bd41b-a796-42e4-aa10-d47cbdc10350} name=Speakers (Logitech G733 Gaming Headset)
+[19:46:36.585 tid=9580] real-device: capture=0 role=2 id={0.0.0.00000000}.{022bd41b-a796-42e4-aa10-d47cbdc10350} name=Speakers (Logitech G733 Gaming Headset)
+[19:46:36.585 tid=9580] device-enum: subtype=87 system=Speakers (Logitech G733 Gaming Headset) comm=Speakers (Logitech G733 Gaming Headset) unconditional=Speakers (Logitech G733 Gaming Headset) list[0]=Speakers (Logitech G733 Gaming Headset)
+[19:46:36.585 tid=9580] issue: subtype=87 response=000001B203372930 status=0x1C=0
+[19:46:36.586 tid=9580] enqueue: kind=2 subtype=87 issued_response=1 notify=queued
+[19:46:36.586 tid=9580] vx_issue_request3: request=000001B20369CCB0 -> result=0 count=2
+[19:46:36.586 tid=43164] notify-thread: invoking pf_on_message(ctx=000001B20A399BA0)
+[19:46:36.586 tid=9580] vx_get_message: dequeued kind=2 subtype=88
+[19:46:36.687 tid=9580] issue: request=000001B203A9EB30 kind=1 subtype=1
+[19:46:36.688 tid=9580] issue: subtype=1 response=000001B20376E0E0 status=0x1C=0
+[19:46:36.688 tid=9580] enqueue: kind=2 subtype=1 issued_response=1 notify=queued
+[19:46:36.688 tid=9580] vx_issue_request3: request=000001B203A9EB30 -> result=0 count=1
+[19:46:36.688 tid=43164] notify-thread: invoking pf_on_message(ctx=000001B20A399BA0)
+[19:46:36.689 tid=43164] notify-thread: pf_on_message returned
+[19:46:45.886 tid=9580] vx_get_message: dequeued kind=2 subtype=1

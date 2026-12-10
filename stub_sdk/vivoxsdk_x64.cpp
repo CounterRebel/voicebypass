@@ -9,6 +9,7 @@
 #include <cstring>
 #include <deque>
 #include <initializer_list>
+#include <iterator>
 #include <mutex>
 #include <new>
 #include <string>
@@ -18,6 +19,7 @@
 #include "relay_bridge.h"
 #if STUB_REAL_AUDIO
 #include "audio_bridge.h"
+#include "../mic_overlay_shared.h"
 #endif
 
 namespace {
@@ -182,6 +184,241 @@ void* g_relay_pending_request = nullptr;
 // success and stopped on connector-shutdown/vx_uninitialize. Distinct from
 // g_relay above, which only the test-only vx_stub_relay_* exports drive.
 stub_sdk::AudioBridge g_audio_bridge;
+
+// Publishes local-mic speaking/energy state into a named shared-memory
+// mapping so the separate version.dll proxy DLL (which owns the D3D11
+// overlay that draws a "mic active" icon, since UT4's native HUD icon has no
+// data source with native voice disabled) can read it without either DLL
+// depending on the other's headers or build system. See
+// mic_overlay_shared.h for the wire format.
+HANDLE g_mic_overlay_mapping = nullptr;
+vb_mic_overlay::MicState* g_mic_overlay_state = nullptr;
+
+// Live UT4 display-name resolution ------------------------------------------
+// Neither UT4's config files nor its launch/LoadMap URL ever carry the real
+// account name with this setup: every LoadMap line always has the literal
+// placeholder "?Name=Player", and the anonymous-login request's internal
+// account handle (e.g. "A1") is a Vivox-side id, not the UT4 display name.
+// The one place the real name does surface is UnrealTournament.log, which
+// logs "LogOnlineParty:Display: <Name> sent stats id <id>" once this client
+// reports match stats, alongside "PartyLeader=<id>" on the LoadMap line that
+// identifies which id is the local player's own (PartySize=1 => PartyLeader
+// is simply the local player). A background thread tails that log (opened
+// read-only/share-everything so it never contends with the game process,
+// which keeps it open for writing) and keeps g_live_display_name up to date
+// for as long as the match runs.
+Win32Lock g_live_name_lock;
+std::wstring g_live_display_name;
+std::string g_own_party_id;
+LONG g_live_speaker_color = vb_mic_overlay::color_yellow;
+HANDLE g_log_tail_thread = nullptr;
+
+std::wstring utf8ToWide(const std::string& s) {
+	if (s.empty()) return std::wstring();
+	int len = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+	if (len <= 0) return std::wstring();
+	std::wstring out(static_cast<size_t>(len), L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), len);
+	return out;
+}
+
+std::wstring findUt4LogPath() {
+	wchar_t profile[MAX_PATH]{};
+	DWORD len = GetEnvironmentVariableW(L"USERPROFILE", profile, static_cast<DWORD>(std::size(profile)));
+	if (len == 0 || len >= std::size(profile)) return std::wstring();
+	const wchar_t* kSuffix = L"\\Documents\\UnrealTournament\\Saved\\Logs\\UnrealTournament.log";
+	std::wstring candidate = std::wstring(profile) + kSuffix;
+	if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) return candidate;
+	// OneDrive-redirected Documents folder is common on managed/default Win11 setups.
+	candidate = std::wstring(profile) + L"\\OneDrive" + kSuffix;
+	if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) return candidate;
+	return std::wstring();
+}
+
+// Scans one freshly-read chunk of the log for both the local player's party
+// id and name-reporting lines, updating g_live_display_name only when a name
+// line's id matches the most recently observed own-party id (or when no id
+// has been observed yet, so the feature still works before the first
+// PartyLeader= line appears).
+void scanLogChunkForName(const std::string& chunk) {
+	size_t pos = 0;
+	while ((pos = chunk.find("LogLoad: LoadMap:", pos)) != std::string::npos) {
+		size_t end = chunk.find_first_of("\r\n", pos);
+		if (end == std::string::npos) end = chunk.size();
+		std::string line = chunk.substr(pos, end - pos);
+		bool freeForAll = line.find("UTDMGameMode") != std::string::npos ||
+			(line.find("/DM-") != std::string::npos && line.find("TDM-") == std::string::npos);
+		LONG color = vb_mic_overlay::color_yellow;
+		if (!freeForAll) {
+			size_t team = line.find("?Team=");
+			if (team != std::string::npos && team + 6 < line.size()) {
+				if (line[team + 6] == '0') color = vb_mic_overlay::color_red;
+				else if (line[team + 6] == '1') color = vb_mic_overlay::color_blue;
+			}
+		}
+		{
+			std::lock_guard<Win32Lock> guard(g_live_name_lock);
+			g_live_speaker_color = color;
+		}
+		pos = end;
+	}
+	pos = 0;
+	while ((pos = chunk.find("PartyLeader=", pos)) != std::string::npos) {
+		pos += 12;
+		size_t end = chunk.find_first_of("?\r\n", pos);
+		if (end == std::string::npos) end = chunk.size();
+		std::string id = chunk.substr(pos, end - pos);
+		if (!id.empty()) {
+			std::lock_guard<Win32Lock> guard(g_live_name_lock);
+			g_own_party_id = id;
+		}
+		pos = end;
+	}
+	const char* marker = "LogOnlineParty:Display: ";
+	const char* suffix = " sent stats id ";
+	pos = 0;
+	while ((pos = chunk.find(marker, pos)) != std::string::npos) {
+		size_t nameStart = pos + strlen(marker);
+		size_t suffixPos = chunk.find(suffix, nameStart);
+		if (suffixPos == std::string::npos) { pos = nameStart; continue; }
+		std::string name = chunk.substr(nameStart, suffixPos - nameStart);
+		size_t idStart = suffixPos + strlen(suffix);
+		size_t idEnd = chunk.find_first_of("\r\n", idStart);
+		if (idEnd == std::string::npos) idEnd = chunk.size();
+		std::string id = chunk.substr(idStart, idEnd - idStart);
+		pos = idEnd;
+		if (name.empty()) continue;
+		std::lock_guard<Win32Lock> guard(g_live_name_lock);
+		if (g_own_party_id.empty() || id == g_own_party_id) {
+			g_live_display_name = utf8ToWide(name);
+			stubTracef("logTailThread: resolved live display name");
+		}
+	}
+}
+
+DWORD WINAPI logTailThreadProc(LPVOID) {
+	std::wstring path = findUt4LogPath();
+	if (path.empty()) {
+		stubTracef("logTailThread: UnrealTournament.log not found, live name disabled");
+		return 0;
+	}
+	LARGE_INTEGER lastPos{};
+	for (;;) {
+		HANDLE file = CreateFileW(path.c_str(), GENERIC_READ,
+			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+			nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (file != INVALID_HANDLE_VALUE) {
+			LARGE_INTEGER size{};
+			if (GetFileSizeEx(file, &size)) {
+				if (size.QuadPart < lastPos.QuadPart) lastPos.QuadPart = 0; // log rotated/truncated
+				LARGE_INTEGER toRead;
+				toRead.QuadPart = size.QuadPart - lastPos.QuadPart;
+				if (toRead.QuadPart > 0 && toRead.QuadPart < 8 * 1024 * 1024) {
+					LARGE_INTEGER seekPos = lastPos;
+					SetFilePointerEx(file, seekPos, nullptr, FILE_BEGIN);
+					std::string buffer(static_cast<size_t>(toRead.QuadPart), '\0');
+					DWORD readBytes = 0;
+					if (ReadFile(file, buffer.data(), static_cast<DWORD>(buffer.size()), &readBytes, nullptr) &&
+						readBytes > 0) {
+						buffer.resize(readBytes);
+						scanLogChunkForName(buffer);
+						lastPos.QuadPart += readBytes;
+					}
+				}
+			}
+			CloseHandle(file);
+		}
+		Sleep(2000);
+	}
+}
+
+void ensureLogTailThreadStarted() {
+	std::lock_guard<Win32Lock> guard(g_lock);
+	if (g_log_tail_thread) return;
+	g_log_tail_thread = CreateThread(nullptr, 0, logTailThreadProc, nullptr, 0, nullptr);
+	stubTracef("ensureLogTailThreadStarted: CreateThread -> handle=%p", g_log_tail_thread);
+}
+
+void ensureMicOverlayMappingOpen() {
+	if (!g_mic_overlay_state) {
+		g_mic_overlay_mapping = vb_mic_overlay::OpenMicStateMapping(&g_mic_overlay_state);
+	}
+	ensureLogTailThreadStarted();
+}
+
+// VB_PLAYER_NAME and VB_PLAYER_TEAM remain explicit overrides for testing and
+// servers whose travel URL leaves Team=255 after automatic assignment.
+LONG resolveLocalSpeakerColor() {
+	wchar_t team[16]{};
+	DWORD len = GetEnvironmentVariableW(L"VB_PLAYER_TEAM", team, static_cast<DWORD>(std::size(team)));
+	if (len > 0 && len < std::size(team)) {
+		if (_wcsicmp(team, L"red") == 0 || wcscmp(team, L"0") == 0) return vb_mic_overlay::color_red;
+		if (_wcsicmp(team, L"blue") == 0 || wcscmp(team, L"1") == 0) return vb_mic_overlay::color_blue;
+		if (_wcsicmp(team, L"yellow") == 0 || _wcsicmp(team, L"ffa") == 0) return vb_mic_overlay::color_yellow;
+	}
+	std::lock_guard<Win32Lock> guard(g_live_name_lock);
+	return g_live_speaker_color;
+}
+
+std::wstring resolveDisplayName() {
+	wchar_t envName[64]{};
+	DWORD len = GetEnvironmentVariableW(L"VB_PLAYER_NAME", envName, static_cast<DWORD>(std::size(envName)));
+	if (len > 0 && len < std::size(envName)) return envName;
+	std::lock_guard<Win32Lock> guard(g_live_name_lock);
+	return g_live_display_name.empty() ? L"Player" : g_live_display_name;
+}
+
+void fillWireIdentity(char* name, std::size_t capacity, std::uint8_t* color) {
+	if (!name || capacity == 0 || !color) return;
+	std::wstring displayName = resolveDisplayName();
+	int converted = WideCharToMultiByte(CP_UTF8, 0, displayName.c_str(), -1, name,
+		static_cast<int>(capacity), nullptr, nullptr);
+	if (converted <= 0) strcpy_s(name, capacity, "Player");
+	*color = static_cast<std::uint8_t>(resolveLocalSpeakerColor());
+}
+
+void publishMicOverlayState(bool speaking, double energy) {
+	ensureMicOverlayMappingOpen();
+	if (!g_mic_overlay_state) return;
+	vb_mic_overlay::SpeakerState& local = g_mic_overlay_state->speakers[0];
+	std::wstring displayName = resolveDisplayName();
+	wcsncpy_s(local.displayName, displayName.c_str(), _TRUNCATE);
+	local.senderId = 0;
+	local.color = resolveLocalSpeakerColor();
+	local.updatedTick = GetTickCount64();
+	local.energy = energy;
+	InterlockedExchange(&local.speaking, speaking ? 1 : 0);
+	InterlockedIncrement(&g_mic_overlay_state->generation);
+}
+
+void publishRemoteMicOverlayState(std::uint64_t sender, bool speaking, double energy,
+	std::uint8_t color, const char* name) {
+	ensureMicOverlayMappingOpen();
+	if (!g_mic_overlay_state || sender == 0) return;
+	vb_mic_overlay::SpeakerState* selected = nullptr;
+	for (std::size_t i = 1; i < vb_mic_overlay::kMaxSpeakers; ++i) {
+		auto& slot = g_mic_overlay_state->speakers[i];
+		if (slot.senderId == sender) { selected = &slot; break; }
+		if (!selected && (!slot.speaking || slot.senderId == 0)) selected = &slot;
+	}
+	if (!selected) {
+		selected = &g_mic_overlay_state->speakers[1];
+		for (std::size_t i = 2; i < vb_mic_overlay::kMaxSpeakers; ++i) {
+			if (g_mic_overlay_state->speakers[i].updatedTick < selected->updatedTick)
+				selected = &g_mic_overlay_state->speakers[i];
+		}
+	}
+	if (!speaking && selected->senderId != sender) return;
+	selected->senderId = sender;
+	selected->color = color <= vb_mic_overlay::color_blue ? color : vb_mic_overlay::color_yellow;
+	selected->updatedTick = GetTickCount64();
+	selected->energy = energy;
+	std::wstring wideName = utf8ToWide(name ? name : "");
+	wcsncpy_s(selected->displayName, wideName.empty() ? L"Player" : wideName.c_str(), _TRUNCATE);
+	InterlockedExchange(&selected->speaking, speaking ? 1 : 0);
+	InterlockedIncrement(&g_mic_overlay_state->generation);
+}
+
 Win32Lock g_participant_event_lock;
 std::uint64_t g_participant_generation = 0;
 std::string g_participant_group;
@@ -209,7 +446,15 @@ void clearParticipantEventTarget() {
 struct AudioBridgeLogHookInstaller {
 	AudioBridgeLogHookInstaller() {
 		stub_sdk::AudioBridge::log_hook = [](const char* message) { stubTracef("%s", message); };
+		stub_sdk::AudioBridge::identity_hook = [](char* name, std::size_t capacity, std::uint8_t* color) {
+			fillWireIdentity(name, capacity, color);
+		};
+		stub_sdk::AudioBridge::remote_activity_hook = [](std::uint64_t sender, bool speaking, double energy,
+			std::uint8_t color, const char* name) {
+			publishRemoteMicOverlayState(sender, speaking, energy, color, name);
+		};
 		stub_sdk::AudioBridge::activity_hook = [](bool speaking, double energy) {
+			publishMicOverlayState(speaking, energy);
 			std::uint64_t generation = 0;
 			std::string group;
 			std::string session;

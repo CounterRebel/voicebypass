@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -53,8 +54,10 @@ public:
 			Route previous = routing_.route(client, 1);
 			Status status = convert(routing_.join(client, channel));
 			Outcome outcome = acknowledge(client, frame.type, status);
-			if (status == Status::ok && !same_channel && previous.result == Result::ok)
-				append_departures(outcome, client, previous.recipients);
+			if (status == Status::ok && !same_channel) {
+				colors_.erase(client);
+				if (previous.result == Result::ok) append_departures(outcome, client, previous.recipients);
+			}
 			return outcome;
 		}
 		if (frame.type == leave) {
@@ -77,7 +80,17 @@ public:
 			forwarded.payload.insert(forwarded.payload.end(), frame.payload.begin(), frame.payload.end());
 			Outcome outcome{Status::ok, {}};
 			outcome.deliveries.reserve(route.recipients.size());
-			for (ClientId recipient : route.recipients) outcome.deliveries.push_back({recipient, forwarded});
+			const bool versioned = frame.payload.size() > 8 && frame.payload[0] == 'V' &&
+				frame.payload[1] == 'B' && frame.payload[2] == 'V' && frame.payload[3] == '1';
+			const std::uint8_t senderColor = versioned && frame.payload[4] <= 2 ? frame.payload[4] : 0;
+			if (versioned) colors_[client] = senderColor;
+			for (ClientId recipient : route.recipients) {
+				if (versioned) {
+					auto recipientColor = colors_.find(recipient);
+					if (recipientColor == colors_.end() || recipientColor->second != senderColor) continue;
+				}
+				outcome.deliveries.push_back({recipient, forwarded});
+			}
 			return outcome;
 		}
 		return acknowledge(client, frame.type, Status::unknown_command);
@@ -86,6 +99,7 @@ public:
 	Outcome disconnect(ClientId client) {
 		Route previous = routing_.route(client, 1);
 		Outcome outcome{convert(routing_.leave(client)), {}};
+		colors_.erase(client);
 		if (outcome.status == Status::ok) append_departures(outcome, client, previous.recipients);
 		return outcome;
 	}
@@ -116,6 +130,7 @@ private:
 	}
 
 	Routing routing_;
+	std::unordered_map<ClientId, std::uint8_t> colors_;
 };
 
 } // namespace protocol

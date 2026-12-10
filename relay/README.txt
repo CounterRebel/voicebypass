@@ -21,16 +21,20 @@ Join, leave and errors receive type 0x80 with two payload bytes: the original
 command and status (0 success, 1 invalid client, 2 invalid channel, 3 capacity,
 4 not joined, 5 invalid payload, 6 unknown command). Valid audio has no reply;
 it produces one type-0x81 delivery per other member, containing an 8-byte
-big-endian sender ID followed by the unchanged audio bytes. Type 0x82 contains
-exactly the 8-byte big-endian ID of a sender who left, changed channels, or
-disconnected; it is sent to the other members of their former channel after
-previously queued audio. A same-channel join or failed command sends no
-departure. This is a protocol change: old clients reject 0x82 and must be
-updated together with the server. The processor uses the caller-supplied ID,
-not any client-claimed identity. A transport must encode deliveries, handle
-write failures and deliver disconnect outcomes to release membership. A
-never-joined or already-left connection yields not_joined from disconnect.
-The application protocol is carried only after secure transport authentication succeeds.
+big-endian sender ID followed by the unchanged audio bytes. Versioned VBV1
+audio also carries the sender's current team color. The processor refreshes
+that color on every packet and forwards it only to same-color members of the
+same match channel, so a player can switch teams without changing relay
+channels. Type 0x82 contains exactly the 8-byte big-endian ID of a sender who
+left, changed channels, or disconnected; it is sent to the other members of
+their former channel after previously queued audio. A same-channel join or
+failed command sends no departure. This is a protocol change: old clients
+reject 0x82 and must be updated together with the server. The processor uses
+the caller-supplied ID, not any client-claimed identity. A transport must
+encode deliveries, handle write failures and deliver disconnect outcomes to
+release membership. A never-joined or already-left connection yields
+not_joined from disconnect. The application protocol is carried only after
+secure transport authentication succeeds.
 
 server.h and server.cpp provide an experimental Windows TCP server. The
 library overload taking only a port remains bound to IPv4 loopback

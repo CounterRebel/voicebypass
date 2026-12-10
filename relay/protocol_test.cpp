@@ -57,6 +57,37 @@ int main() {
 		"framed input routes to decodable framed output");
 	check(processor.process(3, audio).status == p::Status::ok && processor.process(3, audio).deliveries.empty(),
 		"single member audio has no delivery");
+
+	p::Processor teams;
+	teams.process(10, join_red); teams.process(11, join_red); teams.process(12, join_red);
+	Frame redVoice{p::audio, {'V','B','V','1',1,1,0,0,0xAA}};
+	Frame blueVoice{p::audio, {'V','B','V','1',2,1,0,0,0xBB}};
+	Frame yellowVoice{p::audio, {'V','B','V','1',0,1,0,0,0xCC}};
+	teams.process(10, redVoice);
+	teams.process(11, redVoice);
+	auto redOnly = teams.process(10, redVoice);
+	teams.process(12, blueVoice);
+	auto noCrossTeam = teams.process(12, blueVoice);
+	check(redOnly.deliveries.size() == 1 && redOnly.deliveries[0].recipient == 11 &&
+		noCrossTeam.deliveries.empty(), "red and blue team voice cannot cross teams");
+	teams.process(10, yellowVoice); teams.process(11, yellowVoice);
+	auto ffaOnly = teams.process(10, yellowVoice);
+	check(ffaOnly.deliveries.size() == 1 && ffaOnly.deliveries[0].recipient == 11,
+		"yellow free-for-all voice reaches yellow participants");
+
+	p::Processor midgame;
+	midgame.process(20, join_red); midgame.process(21, join_red); midgame.process(22, join_red);
+	midgame.process(21, redVoice);
+	midgame.process(22, blueVoice);
+	auto beforeSwitch = midgame.process(20, redVoice);
+	check(beforeSwitch.status == p::Status::ok && beforeSwitch.deliveries.size() == 1 &&
+		beforeSwitch.deliveries[0].recipient == 21,
+		"red voice reaches only the red teammate before a side switch");
+	auto afterSwitch = midgame.process(20, blueVoice);
+	check(afterSwitch.status == p::Status::ok && afterSwitch.deliveries.size() == 1 &&
+		afterSwitch.deliveries[0].recipient == 22,
+		"a mid-game color change reroutes voice without changing relay channels");
+
 	check(reply_is(processor.process(4, audio), 4, p::audio, p::Status::not_joined), "reject unjoined audio");
 	check(reply_is(processor.process(sender, Frame{p::audio, {}}), sender, p::audio, p::Status::invalid_payload) &&
 		reply_is(processor.process(sender, Frame{p::audio, std::vector<std::uint8_t>(p::max_audio_length + 1)}),

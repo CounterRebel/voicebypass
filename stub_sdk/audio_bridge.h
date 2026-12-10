@@ -19,9 +19,11 @@
 #include "..\audio\receiver.h"
 #include "..\relay\session.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <thread>
 #include <vector>
@@ -42,6 +44,9 @@ public:
 	// than surface to the SDK response -- are still observable.
 	static inline void (*log_hook)(const char*) = nullptr;
 	static inline void (*activity_hook)(bool speaking, double energy) = nullptr;
+	static inline void (*identity_hook)(char* name, std::size_t capacity, std::uint8_t* color) = nullptr;
+	static inline void (*remote_activity_hook)(std::uint64_t sender, bool speaking, double energy,
+		std::uint8_t color, const char* name) = nullptr;
 
 	// Launches the worker thread and returns immediately; does not wait for
 	// hardware/relay setup to finish. Safe to call even if a previous bridge
@@ -199,6 +204,23 @@ private:
 			}
 			if (!connected) {
 				if (!running_.load()) break;
+				// A timeout above (connect taking too long, or the join
+				// reply never arriving) leaves the underlying Client stuck
+				// mid-handshake (state connecting/authenticating) instead
+				// of disconnected, because tick() itself kept returning
+				// true the whole time -- only an explicit tick()/next_event()
+				// failure calls Client::close() on its own. Without this,
+				// the next loop iteration's session.connect() call
+				// immediately and permanently fails with "client is already
+				// active" (Client::connect()'s own re-entrancy guard),
+				// since nothing ever resets the client back to disconnected
+				// -- exactly what a live run on 2026-12-09 showed: the very
+				// first reconnect attempt timed out, and every attempt after
+				// that failed with "client is already active" forever,
+				// never recovering. close() is idempotent (safe even if the
+				// client already closed itself on a hard socket failure), so
+				// calling it unconditionally here is always correct.
+				session.close();
 				// The very first connect/join attempt failing is a setup
 				// failure (bad host/port, relay never reachable at all) and
 				// keeps its original terminal behavior; only a drop *after*
@@ -306,12 +328,22 @@ private:
 						// this one frame rather than tearing down the bridge;
 						// voice over an unreliable transport is expected to lose
 						// occasional frames.
-						bool sent = session.send_audio(packet, sendError);
+						char displayName[64] = "Player";
+						std::uint8_t color = 0;
+						if (identity_hook) identity_hook(displayName, sizeof(displayName), &color);
+						std::size_t nameLength = strnlen_s(displayName, sizeof(displayName));
+						std::vector<std::uint8_t> wirePacket;
+						wirePacket.reserve(8 + nameLength + packet.size());
+						wirePacket.insert(wirePacket.end(), {'V', 'B', 'V', '1', color,
+							static_cast<std::uint8_t>(speaking ? 1 : 0), static_cast<std::uint8_t>(nameLength), 0});
+						wirePacket.insert(wirePacket.end(), displayName, displayName + nameLength);
+						wirePacket.insert(wirePacket.end(), packet.begin(), packet.end());
+						bool sent = session.send_audio(wirePacket, sendError);
 						if (sent) ++packetsSent;
 						if (log_hook && (!loggedFirstPacket || !sent)) {
 							loggedFirstPacket = true;
 							std::string msg = "audio-bridge: send_audio ok=" + std::to_string(sent ? 1 : 0) +
-								" bytes=" + std::to_string(packet.size()) +
+								" bytes=" + std::to_string(wirePacket.size()) +
 								(sent ? "" : (" error=" + sendError));
 							log_hook(msg.c_str());
 						}
@@ -370,7 +402,30 @@ private:
 				// silently kill voice the instant a receive burst exceeded
 				// the jitter buffer, even though the connection itself was
 				// completely healthy.
-				if (!receiver.handle(event, session.channel(), handleError)) {
+				voice_relay::SessionEvent decodedEvent = event;
+				if (event.kind == voice_relay::SessionEvent::Kind::audio) {
+					bool remoteSpeaking = true;
+					std::uint8_t remoteColor = 0;
+					std::string remoteName = "Player";
+					if (event.audio.size() > 8 && event.audio[0] == 'V' && event.audio[1] == 'B' &&
+						event.audio[2] == 'V' && event.audio[3] == '1') {
+						remoteColor = event.audio[4];
+						remoteSpeaking = (event.audio[5] & 1) != 0;
+						std::size_t nameLength = event.audio[6];
+						std::size_t opusOffset = 8 + nameLength;
+						if (opusOffset >= event.audio.size()) {
+							if (log_hook) log_hook("audio-bridge: invalid voice metadata header");
+							continue;
+						}
+						remoteName.assign(event.audio.begin() + 8, event.audio.begin() + opusOffset);
+						decodedEvent.audio.assign(event.audio.begin() + opusOffset, event.audio.end());
+					}
+					if (remote_activity_hook) remote_activity_hook(event.sender, remoteSpeaking, 1.0,
+						remoteColor, remoteName.c_str());
+				} else if (event.kind == voice_relay::SessionEvent::Kind::sender_departed && remote_activity_hook) {
+					remote_activity_hook(event.sender, false, 0.0, 0, "");
+				}
+				if (!receiver.handle(decodedEvent, session.channel(), handleError)) {
 					if (log_hook) log_hook(("audio-bridge: receiver.handle dropped event: " + handleError).c_str());
 				}
 			}
