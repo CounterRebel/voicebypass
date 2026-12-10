@@ -297,7 +297,7 @@ int main(int argc, char** argv) {
 				one = one && status == 0 && errorCode == 0;
 			} else if (STUB_CONNECTOR_CREATE_SUCCESS && STUB_LOGIN_SUCCESS && subtypes[i] == 4) {
 				one = one && status == 0 && errorCode == 0;
-			} else if (subtypes[i] == 61 || subtypes[i] == 89 || subtypes[i] == 90) {
+			} else if (subtypes[i] == 27 || subtypes[i] == 61 || subtypes[i] == 89 || subtypes[i] == 90) {
 				one = one && status == 0 && errorCode == 0;
 			} else if (STUB_CONNECTOR_CREATE_SUCCESS && STUB_LOGIN_SUCCESS && STUB_GROUP_CREATE_SUCCESS && subtypes[i] == 6) {
 				one = one && status == 0 && errorCode == 0;

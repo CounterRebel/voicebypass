@@ -6,6 +6,15 @@ listed in build\uev_imports.txt. It does not include the original SDK and does n
 use Opus, WASAPI, Vivox services or UT4 APIs. Its test-only relay exports connect
 only to 127.0.0.1 and must not be used for external networking.
 
+In real-audio builds, voice colors use the explicit UT4 game mode to identify
+free-for-all. Team Deathmatch uses DM-prefixed maps too, so the map name alone
+is not enough to decide that a match is free-for-all. Duplicate map-load log
+entries for the same map preserve the preceding mode and team classification.
+The audio relay room is derived from the match server's address and port in the
+UT4 travel log, not the locally generated Vivox session handle. Players must use
+an updated client on both ends. If a match endpoint cannot be determined, the
+bridge waits rather than routing voice into an unrelated room.
+
 The first implementation is an isolated ABI surface test:
 - vx_get_default_config3 supplies range-valid stub defaults and copies their
   byte prefix for short buffers; the complete original defaults are not mapped.

@@ -19,6 +19,8 @@
 #include "relay_bridge.h"
 #if STUB_REAL_AUDIO
 #include "audio_bridge.h"
+#include "match_color.h"
+#include "match_room.h"
 #include "../mic_overlay_shared.h"
 #endif
 
@@ -211,6 +213,9 @@ Win32Lock g_live_name_lock;
 std::wstring g_live_display_name;
 std::string g_own_party_id;
 LONG g_live_speaker_color = vb_mic_overlay::color_unknown;
+stub_sdk::MatchColorTracker g_match_color_tracker;
+stub_sdk::MatchRoomTracker g_match_room_tracker;
+std::string g_live_match_room;
 HANDLE g_log_tail_thread = nullptr;
 
 std::wstring utf8ToWide(const std::string& s) {
@@ -242,27 +247,27 @@ std::wstring findUt4LogPath() {
 // PartyLeader= line appears).
 void scanLogChunkForName(const std::string& chunk) {
 	size_t pos = 0;
+	bool roomUpdated = false;
 	while ((pos = chunk.find("LogLoad: LoadMap:", pos)) != std::string::npos) {
 		size_t end = chunk.find_first_of("\r\n", pos);
 		if (end == std::string::npos) end = chunk.size();
 		std::string line = chunk.substr(pos, end - pos);
-		bool freeForAll = line.find("UTDMGameMode") != std::string::npos ||
-			(line.find("/DM-") != std::string::npos && line.find("TDM-") == std::string::npos);
-		LONG color = vb_mic_overlay::color_unknown;
-		if (freeForAll) {
-			color = vb_mic_overlay::color_yellow;
-		} else {
-			size_t team = line.find("?Team=");
-			if (team != std::string::npos && team + 6 < line.size()) {
-				if (line[team + 6] == '0') color = vb_mic_overlay::color_red;
-				else if (line[team + 6] == '1') color = vb_mic_overlay::color_blue;
-			}
-		}
-		{
+		g_match_room_tracker.on_load_map(line);
+		roomUpdated = true;
+		const auto matchColor = g_match_color_tracker.on_load_map(line);
+		if (matchColor != stub_sdk::MatchColor::unchanged) {
+			LONG color = vb_mic_overlay::color_unknown;
+			if (matchColor == stub_sdk::MatchColor::yellow) color = vb_mic_overlay::color_yellow;
+			else if (matchColor == stub_sdk::MatchColor::red) color = vb_mic_overlay::color_red;
+			else if (matchColor == stub_sdk::MatchColor::blue) color = vb_mic_overlay::color_blue;
 			std::lock_guard<Win32Lock> guard(g_live_name_lock);
 			g_live_speaker_color = color;
 		}
 		pos = end;
+	}
+	if (roomUpdated) {
+		std::lock_guard<Win32Lock> guard(g_live_name_lock);
+		g_live_match_room = g_match_room_tracker.room();
 	}
 	// The ?Team= value above is frequently still 255 (unassigned) at map-load
 	// time and the LoadMap line never repeats once the real side is picked,
@@ -352,14 +357,17 @@ DWORD WINAPI logTailThreadProc(LPVOID) {
 					if (ReadFile(file, buffer.data(), static_cast<DWORD>(buffer.size()), &readBytes, nullptr) &&
 						readBytes > 0) {
 						buffer.resize(readBytes);
-						scanLogChunkForName(buffer);
-						lastPos.QuadPart += readBytes;
+						const auto complete = buffer.find_last_of("\r\n");
+						if (complete != std::string::npos) {
+							scanLogChunkForName(buffer.substr(0, complete + 1));
+							lastPos.QuadPart += static_cast<LONGLONG>(complete + 1);
+						}
 					}
 				}
 			}
 			CloseHandle(file);
 		}
-		Sleep(2000);
+		Sleep(200);
 	}
 }
 
@@ -392,9 +400,9 @@ LONG resolveWireSpeakerColor() {
 		std::lock_guard<Win32Lock> guard(g_live_name_lock);
 		logColor = g_live_speaker_color;
 	}
-	// A confirmed FFA map remains yellow. Team maps normally have Team=255 in
-	// the travel URL, so prefer the live AUTPlayerState callback value that
-	// version.dll publishes after replication assigns the actual initial side.
+	// An explicit FFA game mode remains yellow. Team matches normally have
+	// Team=255 in the travel URL, so prefer the live AUTPlayerState callback
+	// value that version.dll publishes after replication assigns the initial side.
 	if (logColor == vb_mic_overlay::color_yellow) return logColor;
 	if (g_mic_overlay_state) {
 		LONG liveColor = g_mic_overlay_state->speakers[0].color;
@@ -497,6 +505,10 @@ void clearParticipantEventTarget() {
 struct AudioBridgeLogHookInstaller {
 	AudioBridgeLogHookInstaller() {
 		stub_sdk::AudioBridge::log_hook = [](const char* message) { stubTracef("%s", message); };
+		stub_sdk::AudioBridge::room_hook = []() {
+			std::lock_guard<Win32Lock> guard(g_live_name_lock);
+			return g_live_match_room;
+		};
 		stub_sdk::AudioBridge::identity_hook = [](char* name, std::size_t capacity, std::uint8_t* color) {
 			fillWireIdentity(name, capacity, color);
 		};
@@ -524,27 +536,6 @@ struct AudioBridgeLogHookInstaller {
 		};
 	}
 } g_audio_bridge_log_hook_installer;
-
-// Routing::valid_channel (relay\routing.h) only accepts 1-64 ASCII letters,
-// digits, '-' or '_'. request +0x68's own session string is otherwise
-// unconstrained, so out-of-range characters are replaced rather than
-// rejected: the findings only establish that this field is compared against
-// a copy of itself within the plugin (see the STUB_SESSION_ADD_SUCCESS
-// comment above), never that it is restricted to this relay's charset.
-std::string sanitizeChannelName(const char* raw) {
-	std::string result;
-	if (raw) {
-		for (const unsigned char* p = reinterpret_cast<const unsigned char*>(raw);
-			*p && result.size() < 64; ++p) {
-			unsigned char c = *p;
-			bool allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-				(c >= '0' && c <= '9') || c == '-' || c == '_';
-			result.push_back(allowed ? static_cast<char>(c) : '_');
-		}
-	}
-	if (result.empty()) result = "stub-session";
-	return result;
-}
 
 // Overridable so a real deployment can point at a relay_server.exe on a
 // different host/port; relay\server.cpp has no fixed default port of its
@@ -1335,6 +1326,17 @@ int issue(void* request, int* count) {
 		// fields for this request and does not require any synthetic payload.
 		write32(response, 0x1C, 0);
 		write32(response, 0x20, 0);
+	} else if (subtype == 27) {
+		// session_set_participant_mute_for_me (UT4's right-click "mute
+		// player" UI action) is, like subtype 61, a client-side-only filter
+		// request: it never mutates server/session state. Returning success
+		// here is required for the same reason -- an unhandled request falls
+		// through to the generic "not implemented" failure below, which was
+		// silently making the mute toggle a no-op from the plugin's own
+		// point of view, independent of whether this side channel's playback
+		// honored it.
+		write32(response, 0x1C, 0);
+		write32(response, 0x20, 0);
 	} else if (STUB_CONNECTOR_CREATE_SUCCESS && STUB_LOGIN_SUCCESS && STUB_GROUP_CREATE_SUCCESS && subtype == 6) {
 		// vivox-abi-findings.txt: the session-group-create response handler
 		// (RVA 0x17BA0 -> 0x18B90) follows response +0x30 (the original
@@ -1513,8 +1515,7 @@ int issue(void* request, int* count) {
 	// missing relay_server.exe or audio device leaves the bridge inactive,
 	// not this request.
 	if (STUB_SESSION_ADD_SUCCESS && subtype == 8 && status == 0) {
-		void* sessionField = readPointer(request, 0x68);
-		std::string channel = sanitizeChannelName(sessionField ? static_cast<const char*>(sessionField) : nullptr);
+		ensureLogTailThreadStarted();
 		// UT4 sends one initial muted=true sync even when its UI is configured
 		// for open mic, then sends no unmute transition. Explicit open-mic
 		// installations must clear that stale state before each bridge start.
@@ -1524,8 +1525,8 @@ int issue(void* request, int* count) {
 		// forwarded machine) via VIVOX_RELAY_HOST; without this, every
 		// instance silently defaulted to AudioBridge's own 127.0.0.1 default
 		// and two different machines could never reach each other.
-		stubTracef("audio-bridge: starting channel=%s host=%s port=%u openMic=%d", channel.c_str(), resolveRelayHost().c_str(), static_cast<unsigned>(resolveRelayPort()), forceOpenMicEnabled() ? 1 : 0);
-		g_audio_bridge.start(channel, resolveRelayHost(), resolveRelayPort());
+		stubTracef("audio-bridge: starting match-room tracking host=%s port=%u openMic=%d", resolveRelayHost().c_str(), static_cast<unsigned>(resolveRelayPort()), forceOpenMicEnabled() ? 1 : 0);
+		g_audio_bridge.start_tracking(resolveRelayHost(), resolveRelayPort());
 	} else if (subtype == 2 || (STUB_LOGIN_SUCCESS && subtype == 4 && status == 0)) {
 		// Logout ends the current account's sessions, so it must also stop the
 		// side-channel bridge instead of leaving capture attached to the old room.
@@ -1536,16 +1537,27 @@ int issue(void* request, int* count) {
 		// disassembly of the plugin's own SetLocalMicMuted-equivalent
 		// function (plugin RVA 0x1B420, which constructs this request via
 		// the imported vx_req_connector_mute_local_mic_create and, right
-		// before calling vx_issue_request, writes the normalized bool
-		// (0/1) into request +0x38 as a 32-bit value). This response is
-		// never read back by the plugin either way -- its response
-		// dispatch table maps subtype 61 directly to a bare return
-		// (vivox-abi-findings.txt) -- so reading this field is purely for
-		// our own bookkeeping and carries no risk to the response itself.
+		// before calling vx_issue_request, writes the normalized mute bool
+		// (0/1) into request +0x38 as a 32-bit value.
 		bool requestedMuted = read32(request, 0x38) != 0;
 		bool effectiveMuted = forceOpenMicEnabled() ? false : requestedMuted;
 		stubTracef("audio-bridge: mic-mute requested=%d effective=%d openMic=%d", requestedMuted ? 1 : 0, effectiveMuted ? 1 : 0, forceOpenMicEnabled() ? 1 : 0);
 		g_audio_bridge.set_muted(effectiveMuted);
+	} else if (subtype == 27) {
+		// session_set_participant_mute_for_me: request +0x38 is the plugin-
+		// owned participant identifier string (ownership_test.cpp confirms
+		// it is a freed/owned request field, consistent with the other
+		// string fields read via readPointer elsewhere in this function);
+		// +0x44 is the 32-bit mute bool written by vx_req_session_set_
+		// participant_mute_for_me_create's own caller. AudioBridge matches
+		// this key against incoming senders' plain display names (see
+		// audio_bridge.h's normalizeKey) since the exact URI format this
+		// request uses has not been independently disassembled.
+		void* participantField = readPointer(request, 0x38);
+		const char* participantUri = participantField ? static_cast<const char*>(participantField) : "";
+		bool participantMuted = read32(request, 0x44) != 0;
+		stubTracef("audio-bridge: participant-mute uri=%s muted=%d", participantUri, participantMuted ? 1 : 0);
+		g_audio_bridge.set_participant_muted(participantUri, participantMuted);
 	}
 #endif
 	return result;

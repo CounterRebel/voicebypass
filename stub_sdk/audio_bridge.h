@@ -21,9 +21,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -43,6 +45,7 @@ public:
 	// sink so setup failures -- which this class deliberately swallows rather
 	// than surface to the SDK response -- are still observable.
 	static inline void (*log_hook)(const char*) = nullptr;
+	static inline std::string (*room_hook)() = nullptr;
 	static inline void (*activity_hook)(bool speaking, double energy) = nullptr;
 	static inline void (*identity_hook)(char* name, std::size_t capacity, std::uint8_t* color) = nullptr;
 	static inline void (*remote_activity_hook)(std::uint64_t sender, bool speaking, double energy,
@@ -61,6 +64,22 @@ public:
 		stop();
 		if (channel.empty() || host.empty() || port == 0) return;
 		channel_ = channel;
+		tracking_room_ = false;
+		host_ = host;
+		port_ = port;
+		running_.store(true);
+		started_.store(false);
+		thread_ = std::thread([this] { run(); });
+	}
+
+	void start_tracking(const std::string& host, std::uint16_t port) {
+		stop();
+		if (host.empty() || port == 0 || !room_hook) {
+			if (log_hook) log_hook("audio-bridge: FAILED: match-room tracking configuration invalid");
+			return;
+		}
+		channel_.clear();
+		tracking_room_ = true;
 		host_ = host;
 		port_ = port;
 		running_.store(true);
@@ -94,6 +113,41 @@ public:
 	// clobbered by a session transition it never asked to be told about).
 	void set_muted(bool muted) { muted_.store(muted); }
 	bool muted() const { return muted_.load(); }
+
+	// UT4's own "mute this player" UI (right-click a name in the scoreboard)
+	// issues vx_req_session_set_participant_mute_for_me_create (subtype 27)
+	// with a plugin-owned participant identifier string and a mute bool; this
+	// side channel never sees that string in the same form it arrives on the
+	// wire (remote packets carry the sender's plain display name, not a Vivox
+	// URI), so both sides are normalized to a lowercased alphanumeric-only key
+	// and matched by substring containment, which tolerates whatever wrapping
+	// ("sip:", "@domain", surrounding dots, etc.) the real URI format turns
+	// out to use. Safe to call from any thread at any time.
+	void set_participant_muted(const std::string& participantKey, bool muted) {
+		std::string normalized = normalizeKey(participantKey);
+		if (normalized.empty()) return;
+		std::lock_guard<std::mutex> guard(participant_mutex_);
+		auto it = std::find(muted_participants_.begin(), muted_participants_.end(), normalized);
+		if (muted) {
+			if (it == muted_participants_.end()) muted_participants_.push_back(normalized);
+		} else if (it != muted_participants_.end()) {
+			muted_participants_.erase(it);
+		}
+		if (log_hook) {
+			std::string msg = "audio-bridge: participant-mute key=" + normalized + " muted=" + std::to_string(muted ? 1 : 0);
+			log_hook(msg.c_str());
+		}
+	}
+
+	bool is_participant_muted(const std::string& remoteName) const {
+		std::string normalized = normalizeKey(remoteName);
+		if (normalized.empty()) return false;
+		std::lock_guard<std::mutex> guard(participant_mutex_);
+		for (const auto& key : muted_participants_) {
+			if (key.find(normalized) != std::string::npos || normalized.find(key) != std::string::npos) return true;
+		}
+		return false;
+	}
 
 	// Diagnostic only: the most recent setup/pump failure reason, if any.
 	// Safe to read from another thread only after active() is false (i.e.
@@ -162,8 +216,19 @@ private:
 		// voice being gone until the player leaves/rejoins the channel.
 		unsigned int reconnectAttempts = 0;
 		bool everStarted = false;
+		bool waitingForRoom = false;
 		for (;;) {
 			if (!running_.load()) break;
+			if (tracking_room_) {
+				channel_ = room_hook();
+				if (channel_.empty()) {
+					if (!waitingForRoom && log_hook) log_hook("audio-bridge: waiting for match endpoint");
+					waitingForRoom = true;
+					Sleep(100);
+					continue;
+				}
+				waitingForRoom = false;
+			}
 			std::string connectError;
 			bool connected = session.connect(host_, port_, connectError);
 			// connect() only starts a nonblocking connect; pump tick() until
@@ -239,6 +304,10 @@ private:
 				for (unsigned int waited = 0; waited < backoffMs && running_.load(); waited += 50) Sleep(50);
 				continue;
 			}
+			if (tracking_room_ && room_hook() != channel_) {
+				session.close();
+				continue;
+			}
 			reconnectAttempts = 0;
 			started_.store(true);
 			if (log_hook) {
@@ -249,6 +318,10 @@ private:
 			everStarted = true;
 
 		while (running_.load()) {
+			if (tracking_room_ && room_hook() != channel_) {
+				if (log_hook) log_hook("audio-bridge: match changed, leaving previous room");
+				break;
+			}
 			// Previously this branched exclusively on which handle
 			// WaitForMultipleObjects reported (capture at index 0, render at
 			// index 1). Capture and render periods are nearly identical
@@ -403,6 +476,7 @@ private:
 				// the jitter buffer, even though the connection itself was
 				// completely healthy.
 				voice_relay::SessionEvent decodedEvent = event;
+				bool skipPlayback = false;
 				if (event.kind == voice_relay::SessionEvent::Kind::audio) {
 					bool remoteSpeaking = true;
 					std::uint8_t remoteColor = 0xFF;
@@ -426,10 +500,14 @@ private:
 					}
 					if (remote_activity_hook) remote_activity_hook(event.sender, remoteSpeaking, 1.0,
 						remoteColor, remoteName.c_str());
+					// UT4's per-player mute silences playback only, not the
+					// speaking indicator -- the icon still reflects reality for
+					// everyone else, only this client stops hearing them.
+					skipPlayback = is_participant_muted(remoteName);
 				} else if (event.kind == voice_relay::SessionEvent::Kind::sender_departed && remote_activity_hook) {
 					remote_activity_hook(event.sender, false, 0.0, 0xFF, "");
 				}
-				if (!receiver.handle(decodedEvent, session.channel(), handleError)) {
+				if (!skipPlayback && !receiver.handle(decodedEvent, session.channel(), handleError)) {
 					if (log_hook) log_hook(("audio-bridge: receiver.handle dropped event: " + handleError).c_str());
 				}
 			}
@@ -439,19 +517,35 @@ private:
 			}
 		}
 			started_.store(false);
+			session.close();
+			receiver.reset();
+			accumulator.clear();
 			if (!running_.load()) break;
-			if (log_hook) log_hook("audio-bridge: connection lost, will attempt to reconnect");
+			if (log_hook) log_hook("audio-bridge: room or connection changed, reconnecting");
 		}
 		if (speaking && activity_hook) activity_hook(false, 0.0);
 		running_.store(false);
 	}
 
 	std::string channel_;
+	bool tracking_room_ = false;
 	std::string host_ = "127.0.0.1";
 	std::uint16_t port_ = 0;
 	std::atomic<bool> running_{false};
 	std::atomic<bool> started_{false};
 	std::atomic<bool> muted_{false};
+	mutable std::mutex participant_mutex_;
+	std::vector<std::string> muted_participants_;
+
+	static std::string normalizeKey(const std::string& raw) {
+		std::string result;
+		result.reserve(raw.size());
+		for (unsigned char c : raw) {
+			if (std::isalnum(c)) result.push_back(static_cast<char>(std::tolower(c)));
+		}
+		return result;
+	}
+
 	std::string last_error_;
 	std::thread thread_;
 };

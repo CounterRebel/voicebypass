@@ -96,6 +96,18 @@ if(MSVC)
   target_compile_options(vivox_config_test PRIVATE /W4 /wd4392 /WX /EHsc)
 endif()
 
+add_executable(vivox_match_color_test match_color_test.cpp)
+set_target_properties(vivox_match_color_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES)
+if(MSVC)
+  target_compile_options(vivox_match_color_test PRIVATE /W4 /WX /EHsc)
+endif()
+
+add_executable(vivox_match_room_test match_room_test.cpp)
+set_target_properties(vivox_match_room_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES)
+if(MSVC)
+  target_compile_options(vivox_match_room_test PRIVATE /W4 /WX /EHsc)
+endif()
+
 add_executable(vivox_lifecycle_test lifecycle_test.cpp)
 set_target_properties(vivox_lifecycle_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES)
 if(MSVC)
@@ -113,6 +125,17 @@ if(STUB_REAL_AUDIO)
   if(MSVC)
     target_compile_options(vivox_audio_bridge_test PRIVATE /W4 /wd4392 /WX /EHsc)
   endif()
+
+  # Pure key-normalization/matching logic for AudioBridge::set_participant_muted()/
+  # is_participant_muted(); never starts the worker thread, so unlike
+  # vivox_audio_bridge_test this needs no device/relay and is safe under CTest.
+  add_executable(vivox_participant_mute_test participant_mute_test.cpp)
+  target_include_directories(vivox_participant_mute_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+  target_link_libraries(vivox_participant_mute_test PRIVATE opus ole32 ws2_32)
+  set_target_properties(vivox_participant_mute_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES)
+  if(MSVC)
+    target_compile_options(vivox_participant_mute_test PRIVATE /W4 /wd4392 /WX /EHsc)
+  endif()
 endif()
 
 enable_testing()
@@ -123,5 +146,10 @@ add_test(NAME vivox_secure_integration_test COMMAND vivox_secure_integration_tes
 add_test(NAME vivox_signature_test COMMAND vivox_signature_test $<TARGET_FILE_DIR:vivoxsdk_x64>/vivoxsdk_x64.dll)
 add_test(NAME vivox_ownership_test COMMAND vivox_ownership_test $<TARGET_FILE_DIR:vivoxsdk_x64>/vivoxsdk_x64.dll)
 add_test(NAME vivox_config_test COMMAND vivox_config_test $<TARGET_FILE_DIR:vivoxsdk_x64>/vivoxsdk_x64.dll)
+add_test(NAME vivox_match_color_test COMMAND vivox_match_color_test)
+add_test(NAME vivox_match_room_test COMMAND vivox_match_room_test)
 add_test(NAME vivox_lifecycle_test COMMAND vivox_lifecycle_test $<TARGET_FILE_DIR:vivoxsdk_x64>/vivoxsdk_x64.dll)
 set_tests_properties(vivox_lifecycle_test vivox_relay_bridge_test vivox_secure_integration_test PROPERTIES TIMEOUT 20)
+if(STUB_REAL_AUDIO)
+  add_test(NAME vivox_participant_mute_test COMMAND vivox_participant_mute_test)
+endif()

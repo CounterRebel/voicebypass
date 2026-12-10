@@ -17,7 +17,7 @@
 // The relay's fixed public address. Only the key changes between installs.
 #define RELAY_HOST "45.66.136.15"
 #define RELAY_PORT "52020"
-#define INSTALLER_BUILD "Vivox-Repair-v18-TeamColorOverlay-20261209"
+#define INSTALLER_BUILD "Vivox-Repair-v19-PTT-20261209"
 
 void log_msg(const char* fmt, ...) {
 	va_list args;
@@ -211,10 +211,6 @@ BOOL write_client_launcher(const char* launcher_path, const char* key_file, cons
 	fprintf(file, "set /p VIVOX_RELAY_KEY=<\"%s\"\n", key_file);
 	fprintf(file, "set \"VIVOX_RELAY_HOST=%s\"\n", RELAY_HOST);
 	fprintf(file, "set \"VIVOX_RELAY_PORT=%s\"\n", RELAY_PORT);
-	// UT4's open-mic UI still emits an initial connector mute request and no
-	// later unmute transition. Tell the stub this installation is intentionally
-	// open-mic so that stale engine request cannot suppress all transmission.
-	fprintf(file, "set \"VIVOX_FORCE_OPEN_MIC=1\"\n");
 	// Keeps a diagnostic log at %TEMP%\vivox_stub_trace.log so connection
 	// problems can be diagnosed without reinstalling. Safe to leave on while
 	// this is still in limited testing; remove once the relay is stable.
