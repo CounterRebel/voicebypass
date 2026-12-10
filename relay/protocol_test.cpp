@@ -63,17 +63,16 @@ int main() {
 	Frame redVoice{p::audio, {'V','B','V','1',1,1,0,0,0xAA}};
 	Frame blueVoice{p::audio, {'V','B','V','1',2,1,0,0,0xBB}};
 	Frame yellowVoice{p::audio, {'V','B','V','1',0,1,0,0,0xCC}};
+	teams.process(12, blueVoice);
 	teams.process(10, redVoice);
 	teams.process(11, redVoice);
 	auto redOnly = teams.process(10, redVoice);
-	teams.process(12, blueVoice);
 	auto noCrossTeam = teams.process(12, blueVoice);
 	check(redOnly.deliveries.size() == 1 && redOnly.deliveries[0].recipient == 11 &&
 		noCrossTeam.deliveries.empty(), "red and blue team voice cannot cross teams");
 	teams.process(10, yellowVoice); teams.process(11, yellowVoice);
 	auto ffaOnly = teams.process(10, yellowVoice);
-	check(ffaOnly.deliveries.size() == 1 && ffaOnly.deliveries[0].recipient == 11,
-		"yellow free-for-all voice reaches yellow participants");
+	check(ffaOnly.deliveries.size() == 2, "yellow free-for-all voice reaches all match participants");
 
 	p::Processor midgame;
 	midgame.process(20, join_red); midgame.process(21, join_red); midgame.process(22, join_red);

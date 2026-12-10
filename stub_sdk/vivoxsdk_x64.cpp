@@ -210,7 +210,7 @@ vb_mic_overlay::MicState* g_mic_overlay_state = nullptr;
 Win32Lock g_live_name_lock;
 std::wstring g_live_display_name;
 std::string g_own_party_id;
-LONG g_live_speaker_color = vb_mic_overlay::color_yellow;
+LONG g_live_speaker_color = vb_mic_overlay::color_unknown;
 HANDLE g_log_tail_thread = nullptr;
 
 std::wstring utf8ToWide(const std::string& s) {
@@ -248,8 +248,10 @@ void scanLogChunkForName(const std::string& chunk) {
 		std::string line = chunk.substr(pos, end - pos);
 		bool freeForAll = line.find("UTDMGameMode") != std::string::npos ||
 			(line.find("/DM-") != std::string::npos && line.find("TDM-") == std::string::npos);
-		LONG color = vb_mic_overlay::color_yellow;
-		if (!freeForAll) {
+		LONG color = vb_mic_overlay::color_unknown;
+		if (freeForAll) {
+			color = vb_mic_overlay::color_yellow;
+		} else {
 			size_t team = line.find("?Team=");
 			if (team != std::string::npos && team + 6 < line.size()) {
 				if (line[team + 6] == '0') color = vb_mic_overlay::color_red;
@@ -377,7 +379,7 @@ void ensureMicOverlayMappingOpen() {
 
 // VB_PLAYER_NAME and VB_PLAYER_TEAM remain explicit overrides for testing and
 // servers whose travel URL leaves Team=255 after automatic assignment.
-LONG resolveLocalSpeakerColor() {
+LONG resolveWireSpeakerColor() {
 	wchar_t team[16]{};
 	DWORD len = GetEnvironmentVariableW(L"VB_PLAYER_TEAM", team, static_cast<DWORD>(std::size(team)));
 	if (len > 0 && len < std::size(team)) {
@@ -387,6 +389,11 @@ LONG resolveLocalSpeakerColor() {
 	}
 	std::lock_guard<Win32Lock> guard(g_live_name_lock);
 	return g_live_speaker_color;
+}
+
+LONG resolveLocalSpeakerColor() {
+	LONG color = resolveWireSpeakerColor();
+	return color == vb_mic_overlay::color_unknown ? vb_mic_overlay::color_yellow : color;
 }
 
 std::wstring resolveDisplayName() {
@@ -403,7 +410,7 @@ void fillWireIdentity(char* name, std::size_t capacity, std::uint8_t* color) {
 	int converted = WideCharToMultiByte(CP_UTF8, 0, displayName.c_str(), -1, name,
 		static_cast<int>(capacity), nullptr, nullptr);
 	if (converted <= 0) strcpy_s(name, capacity, "Player");
-	*color = static_cast<std::uint8_t>(resolveLocalSpeakerColor());
+	*color = static_cast<std::uint8_t>(resolveWireSpeakerColor());
 }
 
 void publishMicOverlayState(bool speaking, double energy) {

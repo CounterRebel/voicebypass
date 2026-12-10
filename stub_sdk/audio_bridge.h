@@ -413,12 +413,16 @@ private:
 						remoteSpeaking = (event.audio[5] & 1) != 0;
 						std::size_t nameLength = event.audio[6];
 						std::size_t opusOffset = 8 + nameLength;
-						if (opusOffset >= event.audio.size()) {
+						if (nameLength >= 64 || opusOffset >= event.audio.size()) {
 							if (log_hook) log_hook("audio-bridge: invalid voice metadata header");
 							continue;
 						}
 						remoteName.assign(event.audio.begin() + 8, event.audio.begin() + opusOffset);
 						decodedEvent.audio.assign(event.audio.begin() + opusOffset, event.audio.end());
+						if (decodedEvent.audio.empty()) {
+							if (log_hook) log_hook("audio-bridge: empty encoded voice payload");
+							continue;
+						}
 					}
 					if (remote_activity_hook) remote_activity_hook(event.sender, remoteSpeaking, 1.0,
 						remoteColor, remoteName.c_str());

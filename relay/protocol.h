@@ -19,6 +19,7 @@ constexpr std::uint8_t audio = 3;
 constexpr std::uint8_t reply = 0x80;
 constexpr std::uint8_t audio_delivery = 0x81;
 constexpr std::uint8_t sender_departed = 0x82;
+constexpr std::uint8_t color_unknown = 0xFF;
 constexpr std::size_t sender_id_size = 8;
 constexpr std::size_t max_audio_length = Routing::max_payload_length - sender_id_size;
 
@@ -82,12 +83,15 @@ public:
 			outcome.deliveries.reserve(route.recipients.size());
 			const bool versioned = frame.payload.size() > 8 && frame.payload[0] == 'V' &&
 				frame.payload[1] == 'B' && frame.payload[2] == 'V' && frame.payload[3] == '1';
-			const std::uint8_t senderColor = versioned && frame.payload[4] <= 2 ? frame.payload[4] : 0;
+			const std::uint8_t senderColor = versioned && frame.payload[4] <= 2 ? frame.payload[4] : color_unknown;
 			if (versioned) colors_[client] = senderColor;
 			for (ClientId recipient : route.recipients) {
 				if (versioned) {
 					auto recipientColor = colors_.find(recipient);
-					if (recipientColor == colors_.end() || recipientColor->second != senderColor) continue;
+					const std::uint8_t knownRecipientColor = recipientColor == colors_.end() ? color_unknown : recipientColor->second;
+					const bool senderIsTeam = senderColor == 1 || senderColor == 2;
+					const bool recipientIsTeam = knownRecipientColor == 1 || knownRecipientColor == 2;
+					if (senderIsTeam && recipientIsTeam && knownRecipientColor != senderColor) continue;
 				}
 				outcome.deliveries.push_back({recipient, forwarded});
 			}

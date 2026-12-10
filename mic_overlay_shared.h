@@ -14,7 +14,8 @@ namespace vb_mic_overlay {
 enum SpeakerColor : LONG {
 	color_yellow = 0,
 	color_red = 1,
-	color_blue = 2
+	color_blue = 2,
+	color_unknown = 255
 };
 
 constexpr std::size_t kMaxSpeakers = 8;
