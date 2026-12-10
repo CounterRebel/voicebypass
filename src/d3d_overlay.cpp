@@ -32,10 +32,13 @@ namespace {
 
 using PresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
 using NotifyTeamChangedFn = void(__fastcall*)(void*);
-using GetTeamNumFn = std::uint8_t(__fastcall*)(const void*);
 PresentFn g_origPresent = nullptr;
 NotifyTeamChangedFn g_origNotifyTeamChanged = nullptr;
-GetTeamNumFn g_getTeamNum = nullptr;
+
+constexpr std::size_t kPlayerStateOwnerOffset = 0x98;
+constexpr std::size_t kPlayerControllerPlayerOffset = 0x3F0;
+constexpr std::size_t kPlayerStateTeamOffset = 0x440;
+constexpr std::size_t kTeamInfoIndexOffset = 0x390;
 
 HANDLE g_micMapping = nullptr;
 vb_mic_overlay::MicState* g_micState = nullptr;
@@ -54,20 +57,43 @@ void PublishLocalTeam(LONG color) {
 	InterlockedIncrement(&g_micState->generation);
 }
 
+bool TryReadLocalTeam(void* playerState, std::uint8_t* team, LONG* color) {
+	if (!playerState || !team || !color) return false;
+	__try {
+		const auto* state = static_cast<const std::uint8_t*>(playerState);
+		void* owner = *reinterpret_cast<void* const*>(state + kPlayerStateOwnerOffset);
+		if (!owner) return false;
+		const auto* controller = static_cast<const std::uint8_t*>(owner);
+		void* player = *reinterpret_cast<void* const*>(controller + kPlayerControllerPlayerOffset);
+		if (!player) return false;
+
+		void* teamInfo = *reinterpret_cast<void* const*>(state + kPlayerStateTeamOffset);
+		if (!teamInfo) {
+			*team = 255;
+			*color = vb_mic_overlay::color_yellow;
+			return true;
+		}
+
+		const auto* teamObject = static_cast<const std::uint8_t*>(teamInfo);
+		*team = *(teamObject + kTeamInfoIndexOffset);
+		*color = vb_mic_overlay::color_unknown;
+		if (*team == 0) *color = vb_mic_overlay::color_red;
+		else if (*team == 1) *color = vb_mic_overlay::color_blue;
+		return true;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		VB_LOG("[overlay] local team state read faulted code=0x%08lX state=%p",
+			static_cast<unsigned long>(GetExceptionCode()), playerState);
+		return false;
+	}
+}
+
 void __fastcall NotifyTeamChangedDetour(void* playerState) {
 	g_origNotifyTeamChanged(playerState);
 	std::uint8_t team = 255;
-	__try {
-		if (playerState && g_getTeamNum) team = g_getTeamNum(playerState);
-	} __except (EXCEPTION_EXECUTE_HANDLER) {
-		VB_LOG("[overlay] GetTeamNum faulted");
-		return;
-	}
 	LONG color = vb_mic_overlay::color_unknown;
-	if (team == 0) color = vb_mic_overlay::color_red;
-	else if (team == 1) color = vb_mic_overlay::color_blue;
+	if (!TryReadLocalTeam(playerState, &team, &color)) return;
 	PublishLocalTeam(color);
-	VB_LOG("[overlay] live team assignment team=%u color=%ld", static_cast<unsigned>(team), color);
+	VB_LOG("[overlay] local team assignment team=%u color=%ld", static_cast<unsigned>(team), color);
 }
 
 DWORD WINAPI InstallTeamHookThread(LPVOID) {
@@ -75,20 +101,18 @@ DWORD WINAPI InstallTeamHookThread(LPVOID) {
 		HMODULE game = GetModuleHandleW(L"UE4-UnrealTournament-Win64-Shipping.dll");
 		if (game) {
 			void* notify = reinterpret_cast<void*>(GetProcAddress(game,
-				"?NotifyTeamChanged@AUTPlayerState@@QEAAXXZ"));
-			g_getTeamNum = reinterpret_cast<GetTeamNumFn>(GetProcAddress(game,
-				"?GetTeamNum@AUTPlayerState@@UEBAEXZ"));
-			if (notify && g_getTeamNum &&
+				"?NotifyTeamChanged_Implementation@AUTPlayerState@@UEAAXXZ"));
+			if (notify &&
 				MH_CreateHook(notify, &NotifyTeamChangedDetour,
 					reinterpret_cast<void**>(&g_origNotifyTeamChanged)) == MH_OK &&
 				MH_EnableHook(notify) == MH_OK) {
-				VB_LOG("[overlay] AUTPlayerState::NotifyTeamChanged hook installed at %p", notify);
+				VB_LOG("[overlay] AUTPlayerState::NotifyTeamChanged_Implementation hook installed at %p", notify);
 				return 0;
 			}
 		}
 		Sleep(100);
 	}
-	VB_LOG("[overlay] failed to install AUTPlayerState::NotifyTeamChanged hook");
+	VB_LOG("[overlay] failed to install AUTPlayerState::NotifyTeamChanged_Implementation hook");
 	return 0;
 }
 
