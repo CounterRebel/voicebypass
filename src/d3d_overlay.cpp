@@ -17,6 +17,7 @@
 #include <d3d11.h>
 #include <dxgi.h>
 #include <cstdio>
+#include <cstdint>
 #include <vector>
 #include <cwchar>
 
@@ -30,11 +31,66 @@ extern "C" {
 namespace {
 
 using PresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
+using NotifyTeamChangedFn = void(__fastcall*)(void*);
+using GetTeamNumFn = std::uint8_t(__fastcall*)(const void*);
 PresentFn g_origPresent = nullptr;
+NotifyTeamChangedFn g_origNotifyTeamChanged = nullptr;
+GetTeamNumFn g_getTeamNum = nullptr;
 
 HANDLE g_micMapping = nullptr;
 vb_mic_overlay::MicState* g_micState = nullptr;
 LONG g_micMappingAttempted = 0;
+
+bool EnsureMicMapping() {
+	if (!g_micMapping && InterlockedCompareExchange(&g_micMappingAttempted, 1, 0) == 0) {
+		g_micMapping = vb_mic_overlay::OpenMicStateMapping(&g_micState);
+	}
+	return g_micMapping && g_micState;
+}
+
+void PublishLocalTeam(LONG color) {
+	if (!EnsureMicMapping()) return;
+	g_micState->speakers[0].color = color;
+	InterlockedIncrement(&g_micState->generation);
+}
+
+void __fastcall NotifyTeamChangedDetour(void* playerState) {
+	g_origNotifyTeamChanged(playerState);
+	std::uint8_t team = 255;
+	__try {
+		if (playerState && g_getTeamNum) team = g_getTeamNum(playerState);
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		VB_LOG("[overlay] GetTeamNum faulted");
+		return;
+	}
+	LONG color = vb_mic_overlay::color_unknown;
+	if (team == 0) color = vb_mic_overlay::color_red;
+	else if (team == 1) color = vb_mic_overlay::color_blue;
+	PublishLocalTeam(color);
+	VB_LOG("[overlay] live team assignment team=%u color=%ld", static_cast<unsigned>(team), color);
+}
+
+DWORD WINAPI InstallTeamHookThread(LPVOID) {
+	for (int attempt = 0; attempt < 600; ++attempt) {
+		HMODULE game = GetModuleHandleW(L"UE4-UnrealTournament-Win64-Shipping.dll");
+		if (game) {
+			void* notify = reinterpret_cast<void*>(GetProcAddress(game,
+				"?NotifyTeamChanged@AUTPlayerState@@QEAAXXZ"));
+			g_getTeamNum = reinterpret_cast<GetTeamNumFn>(GetProcAddress(game,
+				"?GetTeamNum@AUTPlayerState@@UEBAEXZ"));
+			if (notify && g_getTeamNum &&
+				MH_CreateHook(notify, &NotifyTeamChangedDetour,
+					reinterpret_cast<void**>(&g_origNotifyTeamChanged)) == MH_OK &&
+				MH_EnableHook(notify) == MH_OK) {
+				VB_LOG("[overlay] AUTPlayerState::NotifyTeamChanged hook installed at %p", notify);
+				return 0;
+			}
+		}
+		Sleep(100);
+	}
+	VB_LOG("[overlay] failed to install AUTPlayerState::NotifyTeamChanged hook");
+	return 0;
+}
 
 struct Vertex { float x, y, u, v; };
 
@@ -276,13 +332,7 @@ bool EnsureDeviceResources(IDXGISwapChain* swapChain) {
 }
 
 void DrawOverlay(IDXGISwapChain* swapChain) {
-	if (!g_micMapping) {
-		if (InterlockedCompareExchange(&g_micMappingAttempted, 1, 0) == 0) {
-			g_micMapping = vb_mic_overlay::OpenMicStateMapping(&g_micState);
-		}
-		if (!g_micMapping) return;
-	}
-	if (!g_micState) return;
+	if (!EnsureMicMapping()) return;
 
 	if (!EnsureDeviceResources(swapChain)) return;
 	EnsureOverlayTexture();
@@ -432,4 +482,7 @@ void VbInstallMicOverlay(void) {
 	if (!HookPresentViaDummySwapChain()) {
 		VB_LOG("[overlay] failed to install Present hook");
 	}
+	HANDLE thread = CreateThread(nullptr, 0, InstallTeamHookThread, nullptr, 0, nullptr);
+	if (thread) CloseHandle(thread);
+	else VB_LOG("[overlay] failed to start team hook installer");
 }

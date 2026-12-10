@@ -387,8 +387,21 @@ LONG resolveWireSpeakerColor() {
 		if (_wcsicmp(team, L"blue") == 0 || wcscmp(team, L"1") == 0) return vb_mic_overlay::color_blue;
 		if (_wcsicmp(team, L"yellow") == 0 || _wcsicmp(team, L"ffa") == 0) return vb_mic_overlay::color_yellow;
 	}
-	std::lock_guard<Win32Lock> guard(g_live_name_lock);
-	return g_live_speaker_color;
+	LONG logColor;
+	{
+		std::lock_guard<Win32Lock> guard(g_live_name_lock);
+		logColor = g_live_speaker_color;
+	}
+	// A confirmed FFA map remains yellow. Team maps normally have Team=255 in
+	// the travel URL, so prefer the live AUTPlayerState callback value that
+	// version.dll publishes after replication assigns the actual initial side.
+	if (logColor == vb_mic_overlay::color_yellow) return logColor;
+	if (g_mic_overlay_state) {
+		LONG liveColor = g_mic_overlay_state->speakers[0].color;
+		if (liveColor == vb_mic_overlay::color_red || liveColor == vb_mic_overlay::color_blue)
+			return liveColor;
+	}
+	return logColor;
 }
 
 LONG resolveLocalSpeakerColor() {
