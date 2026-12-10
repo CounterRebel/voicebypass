@@ -262,6 +262,35 @@ void scanLogChunkForName(const std::string& chunk) {
 		}
 		pos = end;
 	}
+	// The ?Team= value above is frequently still 255 (unassigned) at map-load
+	// time and the LoadMap line never repeats once the real side is picked,
+	// which previously left the overlay stuck on the default yellow for the
+	// entire match -- the root cause of "no color at all" on team games.
+	// UT4 does emit one reliable live signal the instant the server actually
+	// assigns a side: it loads an announcer VO line for it, logged here as
+	// e.g. "AnnouncerStatus/A_AnnouncerF_YouAreOnRedTeam". UE4 caches that
+	// sound asset once loaded, so this line fires once per side per client
+	// session -- it reliably catches both the initial assignment and the
+	// first mid-match switch to the other side. A second switch back to a
+	// side already seen this session produces no new log line (a logging
+	// limitation, not something this parser can recover without reading
+	// live game memory), so it is treated as a best-effort update rather
+	// than a guaranteed one.
+	pos = 0;
+	while ((pos = chunk.find("AnnouncerStatus/A_Announcer", pos)) != std::string::npos) {
+		size_t end = chunk.find_first_of("\r\n", pos);
+		if (end == std::string::npos) end = chunk.size();
+		std::string line = chunk.substr(pos, end - pos);
+		LONG color;
+		if (line.find("YouAreOnRedTeam") != std::string::npos) color = vb_mic_overlay::color_red;
+		else if (line.find("YouAreOnBlueTeam") != std::string::npos) color = vb_mic_overlay::color_blue;
+		else { pos = end; continue; }
+		{
+			std::lock_guard<Win32Lock> guard(g_live_name_lock);
+			g_live_speaker_color = color;
+		}
+		pos = end;
+	}
 	pos = 0;
 	while ((pos = chunk.find("PartyLeader=", pos)) != std::string::npos) {
 		pos += 12;
