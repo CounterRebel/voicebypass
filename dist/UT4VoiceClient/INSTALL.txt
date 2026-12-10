@@ -6,7 +6,9 @@ STEPS:
 
 1. Right-click UT4VoiceClient-Installer.exe and choose "Run as administrator".
    The installer also repairs the Vivox plugin module if an older installer
-   overwrote it.
+   overwrote it, and installs the team-color mic overlay (version.dll) that
+   shows a speaking icon colored red/blue for each team, or yellow in
+   team-less modes.
 2. If it cannot find UT4 at the default location, type the full install path
    when prompted (the folder that contains the "Engine" subfolder).
 3. Enter the 64-character relay key given to you by the host. This is a

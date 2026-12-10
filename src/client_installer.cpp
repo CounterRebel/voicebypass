@@ -17,7 +17,7 @@
 // The relay's fixed public address. Only the key changes between installs.
 #define RELAY_HOST "45.66.136.15"
 #define RELAY_PORT "52020"
-#define INSTALLER_BUILD "Vivox-Repair-v17-BridgeReconnect-20261209"
+#define INSTALLER_BUILD "Vivox-Repair-v18-TeamColorOverlay-20261209"
 
 void log_msg(const char* fmt, ...) {
 	va_list args;
@@ -394,6 +394,28 @@ int main(int argc, char* argv[]) {
 		pause_for_enter("Copying the DLL failed. Check that you have permission to write to the Vivox plugin's Binaries\\Win64 directory. Try running as Administrator.");
 		return 1;
 	}
+
+	// The team-color mic overlay (NotifyTeamChanged hook + HUD icons) ships as
+	// a version.dll proxy that side-loads from the game's own Engine\Binaries
+	// directory. Without this file, voice audio still works but no mic icon
+	// or team color ever renders - this is a separate DLL from vivoxsdk_x64.dll
+	// and must be installed too.
+	char overlay_dll_src[MAX_PATH];
+	sprintf_s(overlay_dll_src, sizeof(overlay_dll_src), "%s\\version.dll", package_dir);
+	char overlay_dll_path[MAX_PATH];
+	sprintf_s(overlay_dll_path, sizeof(overlay_dll_path), "%s\\Engine\\Binaries\\Win64\\version.dll", ut4_path);
+
+	if (GetFileAttributesA(overlay_dll_src) == INVALID_FILE_ATTRIBUTES) {
+		log_msg("[ERROR] Missing bundled DLL in installer folder: %s", overlay_dll_src);
+		pause_for_enter("The package is missing version.dll (team-color mic overlay) next to the installer.");
+		return 1;
+	}
+
+	if (!copy_file(overlay_dll_src, overlay_dll_path)) {
+		pause_for_enter("Copying version.dll failed. Check that you have permission to write to Engine\\Binaries\\Win64. Try running as Administrator.");
+		return 1;
+	}
+	log_msg("[OK] Installed team-color mic overlay (version.dll)");
 
 	char local_appdata[MAX_PATH];
 	if (SHGetFolderPathA(NULL, CSIDL_LOCAL_APPDATA, NULL, SHGFP_TYPE_CURRENT, local_appdata) != S_OK) {
