@@ -12,3 +12,7 @@ target_include_directories(voicebypass PRIVATE third_party/MinHook/include third
 target_compile_definitions(voicebypass PRIVATE _WIN32_WINNT=0x0601 _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(voicebypass PRIVATE d3d11 dxgi)
 set_target_properties(voicebypass PROPERTIES OUTPUT_NAME version PREFIX "")
+
+enable_testing()
+add_executable(local_team_state_test src/local_team_state_test.cpp)
+add_test(NAME local_team_state_test COMMAND local_team_state_test)

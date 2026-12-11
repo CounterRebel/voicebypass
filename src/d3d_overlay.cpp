@@ -12,6 +12,7 @@
 // vivoxsdk_x64.dll into mic_overlay_shared.h's named shared memory).
 #include "voicebypass.h"
 #include "../mic_overlay_shared.h"
+#include "local_team_state.h"
 #include "overlay_vs.h"
 #include "overlay_ps.h"
 #include <d3d11.h>
@@ -50,8 +51,7 @@ NotifyTeamChangedFn g_origNotifyTeamChanged = nullptr;
 GameMutePlayerFn g_origGameMutePlayer = nullptr;
 UpdateVoiceMuteListFn g_origUpdateVoiceMuteList = nullptr;
 GameMuteListOffsetFn g_gameMuteListOffset = nullptr;
-PVOID volatile g_localPlayerObject = nullptr;
-PVOID volatile g_localPlayerStateObject = nullptr;
+voicebypass::LocalTeamState g_localTeamState;
 
 constexpr std::size_t kPlayerStateOwnerOffset = 0x98;
 constexpr std::size_t kPlayerControllerPlayerOffset = 0x3F0;
@@ -129,19 +129,7 @@ bool TryReadLocalTeam(void* playerState, std::uint8_t* team, LONG* color) {
 		if (!owner) return false;
 		const auto* controller = static_cast<const std::uint8_t*>(owner);
 		void* player = *reinterpret_cast<void* const*>(controller + kPlayerControllerPlayerOffset);
-		void* localPlayer = InterlockedCompareExchangePointer(&g_localPlayerObject, nullptr, nullptr);
-		if (!player || !localPlayer || player != localPlayer) return false;
-		void* localState = InterlockedCompareExchangePointer(&g_localPlayerStateObject, nullptr, nullptr);
-		if (!localState) {
-			if (InterlockedCompareExchangePointer(&g_localPlayerStateObject, playerState, nullptr) != nullptr)
-				return false;
-		} else if (localState != playerState) {
-			// A team switch or respawn can replace the local PlayerState while the
-			// owning UUTLocalPlayer remains the same; accepting the new state keeps
-			// the relay in sync with the current assignment instead of freezing the
-			// previous team forever.
-			InterlockedExchangePointer(&g_localPlayerStateObject, playerState);
-		}
+		if (!g_localTeamState.observe(playerState, player)) return false;
 
 		void* teamInfo = *reinterpret_cast<void* const*>(state + kPlayerStateTeamOffset);
 		if (!teamInfo) {
@@ -163,19 +151,29 @@ bool TryReadLocalTeam(void* playerState, std::uint8_t* team, LONG* color) {
 	}
 }
 
-void __fastcall NotifyTeamChangedDetour(void* playerState) {
-	g_origNotifyTeamChanged(playerState);
+void RefreshLocalTeam(void* playerState) {
 	std::uint8_t team = 255;
 	LONG color = vb_mic_overlay::color_unknown;
-	if (!TryReadLocalTeam(playerState, &team, &color)) return;
-	if (color == vb_mic_overlay::color_unknown) return;
-	PublishLocalTeam(color);
-	VB_LOG("[overlay] local team assignment team=%u color=%ld", static_cast<unsigned>(team), color);
+	if (!TryReadLocalTeam(playerState, &team, &color) || !EnsureMicMapping()) return;
+	const LONGLONG updated = InterlockedCompareExchange64(&g_micState->localTeamUpdatedTick, 0, 0);
+	const LONG previous = g_micState->speakers[0].color;
+	if (previous != color || updated == 0) {
+		PublishLocalTeam(color);
+		VB_LOG("[overlay] local team assignment team=%u color=%ld", static_cast<unsigned>(team), color);
+	}
+}
+
+void RefreshRememberedLocalTeam() {
+	if (void* playerState = g_localTeamState.state_to_retry()) RefreshLocalTeam(playerState);
+}
+
+void __fastcall NotifyTeamChangedDetour(void* playerState) {
+	g_origNotifyTeamChanged(playerState);
+	RefreshLocalTeam(playerState);
 }
 
 void __fastcall GameMutePlayerDetour(void* localPlayer, const UnrealFString& playerName) {
-	if (InterlockedExchangePointer(&g_localPlayerObject, localPlayer) != localPlayer)
-		InterlockedExchangePointer(&g_localPlayerStateObject, nullptr);
+	g_localTeamState.identify_local_player(localPlayer);
 	g_origGameMutePlayer(localPlayer, playerName);
 	PublishNativeMuteList(localPlayer);
 	__try {
@@ -188,8 +186,7 @@ void __fastcall GameMutePlayerDetour(void* localPlayer, const UnrealFString& pla
 }
 
 void __fastcall UpdateVoiceMuteListDetour(void* localPlayer) {
-	if (InterlockedExchangePointer(&g_localPlayerObject, localPlayer) != localPlayer)
-		InterlockedExchangePointer(&g_localPlayerStateObject, nullptr);
+	g_localTeamState.identify_local_player(localPlayer);
 	g_origUpdateVoiceMuteList(localPlayer);
 	PublishNativeMuteList(localPlayer);
 	VB_LOG("[overlay] UpdateVoiceMuteList applied");
@@ -572,6 +569,7 @@ void DrawOverlay(IDXGISwapChain* swapChain) {
 
 HRESULT STDMETHODCALLTYPE PresentDetour(IDXGISwapChain* self, UINT syncInterval, UINT flags) {
 	__try {
+		RefreshRememberedLocalTeam();
 		DrawOverlay(self);
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
 		VB_LOG("[overlay] DrawOverlay crashed, disabling");

@@ -62,6 +62,7 @@
     <!-- Standalone executables are built separately, not linked into the proxy DLL. -->
     <None Include="src\client_installer.cpp" />
     <None Include="src\installer_client.cpp" />
+    <None Include="src\local_team_state_test.cpp" />
     <None Include="tools\dump_inspect.cpp" />
     <!-- Standalone unit/integration tests built and run through their own CMake
          projects (audio\CMakeLists.txt, stub_sdk\CMakeLists.txt), not this legacy
@@ -143,6 +144,7 @@
     <ClInclude Include="relay\secure_transport.h" />
     <ClInclude Include="relay\server.h" />
     <ClInclude Include="relay\session.h" />
+    <ClInclude Include="src\local_team_state.h" />
     <ClInclude Include="stub_sdk\audio_bridge.h" />
     <ClInclude Include="stub_sdk\relay_bridge.h" />
     <ClInclude Include="stub_sdk\relay_media_api.h" />

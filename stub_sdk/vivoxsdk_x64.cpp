@@ -430,9 +430,10 @@ LONG resolveWireSpeakerColor() {
 		const LONGLONG updated = InterlockedCompareExchange64(
 			&g_mic_overlay_state->localTeamUpdatedTick, 0, 0);
 		const LONG liveColor = g_mic_overlay_state->speakers[0].color;
-		if (updated != 0 && static_cast<ULONGLONG>(updated) >= roomChangedTick &&
-			(liveColor == vb_mic_overlay::color_yellow || liveColor == vb_mic_overlay::color_red ||
-				liveColor == vb_mic_overlay::color_blue)) {
+		if (updated != 0 && static_cast<ULONGLONG>(updated) >= roomChangedTick) {
+			// Once the authoritative PlayerState has been observed, including
+			// during the short unassigned interval of a switch, do not resurrect
+			// the previous announcer/log color.
 			return liveColor;
 		}
 	}
