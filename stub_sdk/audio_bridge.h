@@ -48,6 +48,11 @@ public:
 	static inline std::string (*room_hook)() = nullptr;
 	static inline void (*activity_hook)(bool speaking, double energy) = nullptr;
 	static inline void (*identity_hook)(char* name, std::size_t capacity, std::uint8_t* color) = nullptr;
+	// Resolves the local player's native UT4 account id (the same id format
+	// UT4's own GameMuteList stores -- see participant_mute_hook below), so it
+	// can be stamped on every outgoing wire packet alongside the display name.
+	static inline void (*id_hook)(char* id, std::size_t capacity) = nullptr;
+	static inline bool (*participant_mute_hook)(const char* name, const char* id) = nullptr;
 	static inline void (*remote_activity_hook)(std::uint64_t sender, bool speaking, double energy,
 		std::uint8_t color, const char* name) = nullptr;
 
@@ -139,7 +144,16 @@ public:
 		}
 	}
 
-	bool is_participant_muted(const std::string& remoteName) const {
+	// remoteId, when non-empty, is the sending client's own native UT4
+	// account id (see fillWireIdentity/resolveLocalPlayerId): UT4's native
+	// "mute this player" UI (right-click scoreboard entry) calls
+	// GameMutePlayer() with that same account id, not a display name, so
+	// matching by id is authoritative whenever both sides have one. The
+	// legacy name-substring match below remains as a fallback for senders
+	// whose id has not resolved yet (e.g. very early in a match, before
+	// UnrealTournament.log has logged their stats id).
+	bool is_participant_muted(const std::string& remoteName, const std::string& remoteId = std::string()) const {
+		if (participant_mute_hook && participant_mute_hook(remoteName.c_str(), remoteId.c_str())) return true;
 		std::string normalized = normalizeKey(remoteName);
 		if (normalized.empty()) return false;
 		std::lock_guard<std::mutex> guard(participant_mutex_);
@@ -309,6 +323,38 @@ private:
 				continue;
 			}
 			reconnectAttempts = 0;
+			std::uint8_t publishedColor = 0xFF;
+			bool colorPublished = false;
+			std::string publishedName;
+			auto publishIdentityIfChanged = [&]() {
+				char displayName[64] = "Player";
+				std::uint8_t color = 0xFF;
+				if (identity_hook) identity_hook(displayName, sizeof(displayName), &color);
+				std::string name(displayName, strnlen_s(displayName, sizeof(displayName)));
+				if (name.empty()) name = "Player";
+				if (name != publishedName) {
+					std::string nameError;
+					if (session.update_name(name, nameError)) {
+						publishedName = name;
+						if (log_hook) log_hook(("audio-bridge: published player name=" + name).c_str());
+					} else if (log_hook) {
+						log_hook(("audio-bridge: player-name update failed: " + nameError).c_str());
+					}
+				}
+				if (colorPublished && color == publishedColor) return;
+				std::string colorError;
+				if (session.update_color(color, colorError)) {
+					publishedColor = color;
+					colorPublished = true;
+					if (log_hook) {
+						std::string msg = "audio-bridge: published team color=" + std::to_string(color);
+						log_hook(msg.c_str());
+					}
+				} else if (log_hook) {
+					log_hook(("audio-bridge: team-color update failed: " + colorError).c_str());
+				}
+			};
+			publishIdentityIfChanged();
 			started_.store(true);
 			if (log_hook) {
 				std::string ok = (everStarted ? std::string("audio-bridge: RECONNECTED channel=") : std::string("audio-bridge: STARTED channel=")) +
@@ -322,6 +368,7 @@ private:
 				if (log_hook) log_hook("audio-bridge: match changed, leaving previous room");
 				break;
 			}
+			publishIdentityIfChanged();
 			// Previously this branched exclusively on which handle
 			// WaitForMultipleObjects reported (capture at index 0, render at
 			// index 1). Capture and render periods are nearly identical
@@ -405,11 +452,20 @@ private:
 						std::uint8_t color = 0xFF;
 						if (identity_hook) identity_hook(displayName, sizeof(displayName), &color);
 						std::size_t nameLength = strnlen_s(displayName, sizeof(displayName));
+						char playerId[40] = "";
+						if (id_hook) id_hook(playerId, sizeof(playerId));
+						std::size_t idLength = strnlen_s(playerId, sizeof(playerId));
+						// idLength previously occupied this header byte as an
+						// always-zero reserved field; every client must be on a
+						// version that understands it for mixed matches to decode
+						// audio correctly (see opusOffset below).
 						std::vector<std::uint8_t> wirePacket;
-						wirePacket.reserve(8 + nameLength + packet.size());
+						wirePacket.reserve(8 + nameLength + idLength + packet.size());
 						wirePacket.insert(wirePacket.end(), {'V', 'B', 'V', '1', color,
-							static_cast<std::uint8_t>(speaking ? 1 : 0), static_cast<std::uint8_t>(nameLength), 0});
+							static_cast<std::uint8_t>(speaking ? 1 : 0), static_cast<std::uint8_t>(nameLength),
+							static_cast<std::uint8_t>(idLength)});
 						wirePacket.insert(wirePacket.end(), displayName, displayName + nameLength);
+						wirePacket.insert(wirePacket.end(), playerId, playerId + idLength);
 						wirePacket.insert(wirePacket.end(), packet.begin(), packet.end());
 						bool sent = session.send_audio(wirePacket, sendError);
 						if (sent) ++packetsSent;
@@ -481,17 +537,21 @@ private:
 					bool remoteSpeaking = true;
 					std::uint8_t remoteColor = 0xFF;
 					std::string remoteName = "Player";
+					std::string remoteId;
 					if (event.audio.size() > 8 && event.audio[0] == 'V' && event.audio[1] == 'B' &&
 						event.audio[2] == 'V' && event.audio[3] == '1') {
 						remoteColor = event.audio[4];
 						remoteSpeaking = (event.audio[5] & 1) != 0;
 						std::size_t nameLength = event.audio[6];
-						std::size_t opusOffset = 8 + nameLength;
-						if (nameLength >= 64 || opusOffset >= event.audio.size()) {
+						std::size_t idLength = event.audio[7];
+						std::size_t idOffset = 8 + nameLength;
+						std::size_t opusOffset = idOffset + idLength;
+						if (nameLength >= 64 || idLength >= 40 || opusOffset >= event.audio.size()) {
 							if (log_hook) log_hook("audio-bridge: invalid voice metadata header");
 							continue;
 						}
-						remoteName.assign(event.audio.begin() + 8, event.audio.begin() + opusOffset);
+						remoteName.assign(event.audio.begin() + 8, event.audio.begin() + idOffset);
+						if (idLength > 0) remoteId.assign(event.audio.begin() + idOffset, event.audio.begin() + opusOffset);
 						decodedEvent.audio.assign(event.audio.begin() + opusOffset, event.audio.end());
 						if (decodedEvent.audio.empty()) {
 							if (log_hook) log_hook("audio-bridge: empty encoded voice payload");
@@ -503,7 +563,7 @@ private:
 					// UT4's per-player mute silences playback only, not the
 					// speaking indicator -- the icon still reflects reality for
 					// everyone else, only this client stops hearing them.
-					skipPlayback = is_participant_muted(remoteName);
+					skipPlayback = is_participant_muted(remoteName, remoteId);
 				} else if (event.kind == voice_relay::SessionEvent::Kind::sender_departed && remote_activity_hook) {
 					remote_activity_hook(event.sender, false, 0.0, 0xFF, "");
 				}

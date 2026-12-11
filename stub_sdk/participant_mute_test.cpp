@@ -18,6 +18,14 @@ int main() {
 
 	check(!bridge.is_participant_muted("JohnDoe"), "nothing is muted before any mute request");
 
+	stub_sdk::AudioBridge::participant_mute_hook = [](const char* name, const char* id) {
+		return (name && std::string(name) == "NativeMuted") || (id && std::string(id) == "id-123");
+	};
+	check(bridge.is_participant_muted("NativeMuted"), "UT4 native mute list suppresses playback");
+	check(!bridge.is_participant_muted("NativeAudible"), "UT4 native mute list leaves other players audible");
+	check(bridge.is_participant_muted("AnyName", "id-123"), "UT4 native mute list matches by account id even when the name differs");
+	stub_sdk::AudioBridge::participant_mute_hook = nullptr;
+
 	// Models a Vivox-style SIP URI wrapping the same account name that
 	// arrives on the wire as a plain display name; both are normalized to
 	// lowercased alphanumerics before comparison, so the "sip:"/"."/"@"

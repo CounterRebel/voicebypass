@@ -128,6 +128,7 @@ private:
 		FrameDecoder decoder;
 		std::vector<std::uint8_t> pending;
 		std::size_t sent = 0;
+		std::uint64_t dropped_audio_frames = 0;
 		bool closing = false;
 		bool authenticated = false;
 		int handshake_step = 0;
@@ -185,11 +186,18 @@ private:
 		}
 	}
 
+	static std::size_t encrypted_wire_size(const Frame& frame) {
+		return 2 + 1 + secure::envelope_overhead + 1 + frame.payload.size();
+	}
+
+	static bool has_pending_capacity(const Client& client, std::size_t encodedSize) {
+		const std::size_t remaining = client.pending.size() - client.sent;
+		return remaining <= max_pending_bytes && encodedSize <= max_pending_bytes - remaining;
+	}
+
 	bool enqueue_wire(Client& client, const Frame& frame) {
 		std::vector<std::uint8_t> encoded;
-		if (!encode_wire_frame(frame, encoded)) return false;
-		const std::size_t remaining = client.pending.size() - client.sent;
-		if (encoded.size() > max_pending_bytes - remaining) return false;
+		if (!encode_wire_frame(frame, encoded) || !has_pending_capacity(client, encoded.size())) return false;
 		if (client.sent) {
 			client.pending.erase(client.pending.begin(), client.pending.begin() + client.sent);
 			client.sent = 0;
@@ -224,6 +232,13 @@ private:
 		}
 		Frame frame;
 		if (!client.channel.open(wire, frame, error)) return false;
+		if (frame.type == protocol::set_name) {
+			std::string name(frame.payload.begin(), frame.payload.end());
+			if (!name.empty() && name.size() <= 63)
+				std::fprintf(stdout, "relay: player connected id=%llu name=%s\n",
+					static_cast<unsigned long long>(id), name.c_str());
+			std::fflush(stdout);
+		}
 		deliver(processor_.process(id, frame));
 		return true;
 	}
@@ -255,6 +270,20 @@ private:
 			auto it = clients_.find(delivery.recipient);
 			if (it == clients_.end() || it->second.closing || !it->second.authenticated) continue;
 			Client& target = it->second;
+			if (!has_pending_capacity(target, encrypted_wire_size(delivery.frame))) {
+				if (delivery.frame.type == protocol::audio_delivery) {
+					++target.dropped_audio_frames;
+					if (target.dropped_audio_frames == 1 || target.dropped_audio_frames % 1000 == 0) {
+						std::fprintf(stderr, "relay: dropping audio for slow client id=%llu dropped=%llu\n",
+							static_cast<unsigned long long>(delivery.recipient),
+							static_cast<unsigned long long>(target.dropped_audio_frames));
+					}
+					continue;
+				}
+				std::fprintf(stderr, "relay: client output queue exceeded limit for control frame\n");
+				target.closing = true;
+				continue;
+			}
 			Frame envelope;
 			std::string error;
 			if (!target.channel.seal(delivery.frame, envelope, error)) {
@@ -263,7 +292,7 @@ private:
 				continue;
 			}
 			if (!enqueue_wire(target, envelope)) {
-				std::fprintf(stderr, "relay: client output queue exceeded limit\n");
+				std::fprintf(stderr, "relay: encrypted frame size calculation mismatch\n");
 				target.closing = true;
 			}
 		}
@@ -273,6 +302,8 @@ private:
 		protocol::Outcome outcome = processor_.disconnect(id);
 		if (outcome.status != protocol::Status::ok && outcome.status != protocol::Status::not_joined)
 			std::fprintf(stderr, "relay: unexpected disconnect result\n");
+		std::fprintf(stdout, "relay: player disconnected id=%llu\n", static_cast<unsigned long long>(id));
+		std::fflush(stdout);
 		if (notify) deliver(outcome);
 		close_socket(client.socket);
 	}

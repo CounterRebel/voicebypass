@@ -19,6 +19,7 @@ enum SpeakerColor : LONG {
 };
 
 constexpr std::size_t kMaxSpeakers = 8;
+constexpr std::size_t kMaxMutedPlayers = 64;
 
 struct SpeakerState {
 	volatile LONG speaking;    // 0/1, published last with InterlockedExchange
@@ -29,14 +30,25 @@ struct SpeakerState {
 	wchar_t displayName[64];
 };
 
+struct MutedPlayerState {
+	wchar_t displayName[64];
+};
+
 struct MicState {
 	volatile LONG generation;  // incremented after any speaker-slot update
 	SpeakerState speakers[kMaxSpeakers];
+	// Published after speakers[0].color by the authoritative local-player hook.
+	// The Vivox bridge ignores assignments older than the current match room.
+	volatile LONGLONG localTeamUpdatedTick;
+	// Odd while version.dll is rewriting the list, even when a consistent
+	// snapshot is available to vivoxsdk_x64.dll.
+	volatile LONG mutedGeneration;
+	volatile LONG mutedCount;
+	MutedPlayerState mutedPlayers[kMaxMutedPlayers];
 };
 
-// V2 intentionally uses a new mapping name because the structure grew from
-// one local-speaker record to a bounded list of local and remote speakers.
-inline const wchar_t* kMappingName = L"Local\\VoiceBypassMicStateV2";
+// V4 adds a freshness timestamp for the authoritative local team assignment.
+inline const wchar_t* kMappingName = L"Local\\VoiceBypassMicStateV4";
 
 // Opens (creating if necessary) the shared mapping. Safe to call from either
 // side in either order: CreateFileMappingW returns a handle to the existing

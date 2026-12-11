@@ -15,17 +15,22 @@ type, and authentication-tag bytes used by secure transport envelopes. It
 accepts fragmented or adjacent frames and remains failed after an invalid
 length, so the caller must close that connection.
 
-protocol.h handles three provisional frame types: 1 joins using the channel
-bytes, 2 leaves with an empty payload, and 3 sends 1-1192 opaque audio bytes.
-Join, leave and errors receive type 0x80 with two payload bytes: the original
-command and status (0 success, 1 invalid client, 2 invalid channel, 3 capacity,
-4 not joined, 5 invalid payload, 6 unknown command). Valid audio has no reply;
-it produces one type-0x81 delivery per other member, containing an 8-byte
-big-endian sender ID followed by the unchanged audio bytes. Versioned VBV1
-audio also carries the sender's current team color. The processor refreshes
-that color on every packet and forwards it only to same-color members of the
-same match channel, so a player can switch teams without changing relay
-channels. Type 0x82 contains exactly the 8-byte big-endian ID of a sender who
+protocol.h handles five provisional frame types: 1 joins using the channel
+bytes, 2 leaves with an empty payload, 3 sends 1-1192 opaque audio bytes, 4
+publishes the client's current team color, and 5 publishes the client's
+current display name. Join,
+leave and errors receive type 0x80 with two payload bytes: the original command
+and status (0 success, 1 invalid client, 2 invalid channel, 3 capacity, 4 not
+joined, 5 invalid payload, 6 unknown command). Valid audio and team-color
+updates have no reply. Audio produces one type-0x81 delivery per eligible
+member, containing an 8-byte big-endian sender ID followed by the unchanged
+audio bytes. Versioned VBV1 audio also carries the sender's current team color.
+Yellow is free-for-all and reaches every member of the match room. Red/blue
+voice reaches only recipients that explicitly published the same color;
+unknown team state fails closed so unresolved replication cannot leak voice to
+an opponent. Packet metadata refreshes the sender's color for mid-match team
+switches without changing relay channels. Type 0x82 contains exactly the
+8-byte big-endian ID of a sender who
 left, changed channels, or disconnected; it is sent to the other members of
 their former channel after previously queued audio. A same-channel join or
 failed command sends no departure. This is a protocol change: old clients
@@ -40,16 +45,19 @@ server.h and server.cpp provide an experimental Windows TCP server. The
 library overload taking only a port remains bound to IPv4 loopback
 (127.0.0.1); the three-argument overload accepts an explicit IPv4 bind address.
 It assigns connection IDs, processes frames and removes disconnected members.
+After authentication, clients publish their UT4 display names; the server
+writes lines such as `relay: player connected id=12 name=PlayerTwo` to stdout
+(and therefore to the installer's `C:\\ProgramData\\UT4VoiceRelay\\relay.log`).
 It permits at most FD_SETSIZE - 1 connections (63 with the default Windows
 setting), including idle or unjoined clients, and limits each pending output
 queue to 32768 bytes. Invalid frames and slow clients are disconnected.
 Before processing application frames, the server requires mutual challenge
 authentication with a 256-bit pre-shared key from VIVOX_RELAY_KEY. Traffic is
 then protected with direction-specific AES-256-GCM keys, monotonically
-increasing sequence numbers, tamper detection, and replay rejection. There is
-still no idle timeout or individual account identity: every holder of the
-shared key is trusted. Restrict the port with the host firewall. Server calls
-must be serialized.
+increasing sequence numbers, tamper detection, and replay rejection. There is still no idle timeout or account authentication beyond the shared
+key; the published display name is diagnostic client input, not an identity
+proof. Restrict the port with the host firewall. Server calls must be
+serialized.
 
 client.h provides an experimental nonblocking Windows frame transport. Call
 connect_loopback with a nonzero port for local testing, or connect with an

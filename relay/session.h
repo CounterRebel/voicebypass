@@ -56,6 +56,21 @@ public:
 		return true;
 	}
 
+	bool update_color(std::uint8_t color, std::string& error) {
+		if (pending_ || channel_.empty()) { error = "session is not ready to update team color"; return false; }
+		if (color != 0 && color != 1 && color != 2 && color != protocol::color_unknown) {
+			error = "invalid team color";
+			return false;
+		}
+		return client_.enqueue(Frame{protocol::set_color, {color}}, error);
+	}
+
+	bool update_name(std::string_view name, std::string& error) {
+		if (pending_ || channel_.empty()) { error = "session is not ready to update player name"; return false; }
+		if (name.empty() || name.size() > 63) { error = "player name length out of range"; return false; }
+		return client_.enqueue(Frame{protocol::set_name, std::vector<std::uint8_t>(name.begin(), name.end())}, error);
+	}
+
 	bool send_audio(const std::vector<std::uint8_t>& audio, std::string& error) {
 		if (pending_ || channel_.empty()) { error = "session is not ready to send audio"; return false; }
 		if (audio.empty() || audio.size() > protocol::max_audio_length) {
@@ -92,6 +107,9 @@ public:
 			} else if (result.command == protocol::audio) {
 				if (result.status == protocol::Status::ok) return invalid(error, "unexpected audio success reply");
 				if (result.status == protocol::Status::not_joined) channel_.clear();
+			} else if (result.command == protocol::set_color || result.command == protocol::set_name) {
+				// Name and color updates are fire-and-forget; accept replies from
+				// both new relays and older rolling-deployment versions.
 			} else return invalid(error, "unexpected reply command");
 		} else if (frame.type == protocol::audio_delivery) {
 			if (frame.payload.size() <= protocol::sender_id_size || frame.payload.size() > Routing::max_payload_length)

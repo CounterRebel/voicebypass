@@ -17,7 +17,7 @@
 // The relay's fixed public address. Only the key changes between installs.
 #define RELAY_HOST "45.66.136.15"
 #define RELAY_PORT "52020"
-#define INSTALLER_BUILD "Vivox-Repair-v19-PTT-20261209"
+#define INSTALLER_BUILD "Vivox-Repair-v31-IdBasedMute-20261211"
 
 void log_msg(const char* fmt, ...) {
 	va_list args;
@@ -112,34 +112,98 @@ BOOL is_valid_relay_key(const char* key) {
 	return TRUE;
 }
 
-BOOL prompt_relay_key(char* key_buffer, size_t buffer_size) {
-	for (int attempt = 0; attempt < 5; attempt++) {
-		printf("\nEnter the 64-character relay key (sent to you privately by the host): ");
-		if (fgets(key_buffer, (int)buffer_size, stdin) == NULL) {
-			return FALSE;
-		}
-		size_t len = strlen(key_buffer);
-		while (len > 0 && (key_buffer[len - 1] == '\n' || key_buffer[len - 1] == '\r')) {
-			key_buffer[--len] = '\0';
-		}
-		if (is_valid_relay_key(key_buffer)) {
+void trim_user_input(char* value) {
+	if (!value) return;
+	size_t length = strlen(value);
+	while (length > 0 && (value[length - 1] == '\n' || value[length - 1] == '\r' ||
+		value[length - 1] == ' ' || value[length - 1] == '\t')) {
+		value[--length] = '\0';
+	}
+	char* start = value;
+	while (*start == ' ' || *start == '\t') ++start;
+	if (start != value) memmove(value, start, strlen(start) + 1);
+	length = strlen(value);
+	if (length >= 2 && value[0] == '"' && value[length - 1] == '"') {
+		memmove(value, value + 1, length - 2);
+		value[length - 2] = '\0';
+	}
+}
+
+BOOL read_relay_key_file(const char* path, char* key_buffer, size_t buffer_size) {
+	FILE* file = NULL;
+	if (!path || !*path || fopen_s(&file, path, "r") != 0 || file == NULL) return FALSE;
+	char candidate[128] = { 0 };
+	BOOL read = fgets(candidate, sizeof(candidate), file) != NULL;
+	fclose(file);
+	if (!read) return FALSE;
+	trim_user_input(candidate);
+	if (!is_valid_relay_key(candidate)) return FALSE;
+	strcpy_s(key_buffer, buffer_size, candidate);
+	return TRUE;
+}
+
+BOOL load_or_prompt_relay_key(const char* saved_key_file, char* key_buffer, size_t buffer_size) {
+	if (read_relay_key_file(saved_key_file, key_buffer, buffer_size)) {
+		log_msg("[OK] Loaded the existing relay key: %s", saved_key_file);
+		return TRUE;
+	}
+
+	char environment_key[128] = { 0 };
+	DWORD environment_length = GetEnvironmentVariableA("VIVOX_RELAY_KEY", environment_key,
+		static_cast<DWORD>(sizeof(environment_key)));
+	if (environment_length > 0 && environment_length < sizeof(environment_key)) {
+		trim_user_input(environment_key);
+		if (is_valid_relay_key(environment_key)) {
+			strcpy_s(key_buffer, buffer_size, environment_key);
+			log_msg("[OK] Loaded the relay key from the current user environment.");
 			return TRUE;
 		}
-		log_msg("[ERROR] That key must be exactly 64 hexadecimal characters (0-9, a-f). Try again.");
+	}
+
+	for (int attempt = 0; attempt < 5; ++attempt) {
+		char input[MAX_PATH] = { 0 };
+		printf("\nPaste the 64-character relay key, or paste the full path to relay-key.txt: ");
+		if (fgets(input, sizeof(input), stdin) == NULL) return FALSE;
+		trim_user_input(input);
+		if (is_valid_relay_key(input)) {
+			strcpy_s(key_buffer, buffer_size, input);
+			return TRUE;
+		}
+		if (read_relay_key_file(input, key_buffer, buffer_size)) {
+			log_msg("[OK] Loaded the relay key from: %s", input);
+			return TRUE;
+		}
+		log_msg("[ERROR] Enter a 64-character hexadecimal key or a valid relay-key.txt path.");
 	}
 	return FALSE;
 }
 
-void prompt_ut4_install_path(char* path_buffer, size_t buffer_size) {
-	printf("\nEnter the Unreal Tournament 4 install path (example: C:\\Program Files\\UnrealTournament): ");
-	fgets(path_buffer, (int)buffer_size, stdin);
-	size_t len = strlen(path_buffer);
-	if (len > 0 && path_buffer[len - 1] == '\n') {
-		path_buffer[len - 1] = '\0';
+BOOL is_ut4_install_path(const char* path) {
+	if (!path || !*path) return FALSE;
+	char game_exe[MAX_PATH];
+	char vivox_module[MAX_PATH];
+	sprintf_s(game_exe, sizeof(game_exe), "%s\\Engine\\Binaries\\Win64\\UE4-Win64-Shipping.exe", path);
+	sprintf_s(vivox_module, sizeof(vivox_module),
+		"%s\\UnrealTournament\\Plugins\\NotForLicensees\\Vivox\\Binaries\\Win64\\UE4-Vivox-Win64-Shipping.dll", path);
+	return GetFileAttributesA(game_exe) != INVALID_FILE_ATTRIBUTES &&
+		GetFileAttributesA(vivox_module) != INVALID_FILE_ATTRIBUTES;
+}
+
+BOOL prompt_ut4_install_path(char* path_buffer, size_t buffer_size, const char* default_path) {
+	for (int attempt = 0; attempt < 5; ++attempt) {
+		printf("\nEnter the UT4 install root, or press Enter for the default:\n");
+		printf("  Default: %s\n", default_path);
+		printf("  Other example: D:\\Games\\UnrealTournament\n> ");
+		if (fgets(path_buffer, static_cast<int>(buffer_size), stdin) == NULL) return FALSE;
+		trim_user_input(path_buffer);
+		if (path_buffer[0] == '\0') strcpy_s(path_buffer, buffer_size, default_path);
+		size_t length = strlen(path_buffer);
+		while (length > 3 && (path_buffer[length - 1] == '\\' || path_buffer[length - 1] == '/'))
+			path_buffer[--length] = '\0';
+		if (is_ut4_install_path(path_buffer)) return TRUE;
+		log_msg("[ERROR] That folder does not contain UT4's Engine and Vivox plugin folders.");
 	}
-	if (len > 1 && path_buffer[len - 2] == '\r') {
-		path_buffer[len - 2] = '\0';
-	}
+	return FALSE;
 }
 
 // Live testing confirmed both=true (bHasVoiceEnabled=true, bEnabled=true) is
@@ -279,7 +343,7 @@ BOOL create_desktop_shortcut(const char* shortcut_path, const char* launcher_pat
 	return TRUE;
 }
 
-int main(int argc, char* argv[]) {
+int main(void) {
 	printf("\n========================================\n");
 	printf("UT4 Voice Client Installer\n");
 	printf("Build: %s\n", INSTALLER_BUILD);
@@ -308,24 +372,31 @@ int main(int argc, char* argv[]) {
 		sprintf_s(program_files, sizeof(program_files), "%s", exe_path);
 	}
 
+	char default_ut4_path[MAX_PATH];
+	sprintf_s(default_ut4_path, sizeof(default_ut4_path), "%s\\UnrealTournament", program_files);
 	char ut4_path[MAX_PATH];
-	sprintf_s(ut4_path, sizeof(ut4_path), "%s\\UnrealTournament", program_files);
-	if (GetFileAttributesA(ut4_path) == INVALID_FILE_ATTRIBUTES) {
-		log_msg("[WARNING] UT4 not found at the default path: %s", ut4_path);
-		printf("\nCould not find Unreal Tournament 4 in the default location.\n");
-		char prompt_path[MAX_PATH] = { 0 };
-		prompt_ut4_install_path(prompt_path, sizeof(prompt_path));
-		if (strlen(prompt_path) == 0 || GetFileAttributesA(prompt_path) == INVALID_FILE_ATTRIBUTES) {
-			log_msg("[ERROR] No valid Unreal Tournament 4 install path was provided.");
-			pause_for_enter("Please install Unreal Tournament 4 or provide the correct install folder.");
-			return 1;
-		}
-		sprintf_s(ut4_path, sizeof(ut4_path), "%s", prompt_path);
+	printf("\nUT4 install root prompt:\n");
+	if (!prompt_ut4_install_path(ut4_path, sizeof(ut4_path), default_ut4_path)) {
+		log_msg("[ERROR] No valid Unreal Tournament 4 install root was provided.");
+		pause_for_enter("Provide the folder containing both Engine and UnrealTournament, such as D:\\Games\\UnrealTournament.");
+		return 1;
 	}
+	log_msg("[OK] UT4 install root: %s", ut4_path);
+
+	char local_appdata[MAX_PATH];
+	if (SHGetFolderPathA(NULL, CSIDL_LOCAL_APPDATA, NULL, SHGFP_TYPE_CURRENT, local_appdata) != S_OK) {
+		log_msg("[ERROR] Failed to get LocalAppData path");
+		return 1;
+	}
+	char key_dir[MAX_PATH];
+	sprintf_s(key_dir, sizeof(key_dir), "%s\\UT4VoiceRelay", local_appdata);
+	if (!ensure_directory(key_dir)) return 1;
+	char key_file[MAX_PATH];
+	sprintf_s(key_file, sizeof(key_file), "%s\\relay-key.txt", key_dir);
 
 	char relay_key[128] = { 0 };
-	if (!prompt_relay_key(relay_key, sizeof(relay_key))) {
-		pause_for_enter("A valid relay key is required to continue.");
+	if (!load_or_prompt_relay_key(key_file, relay_key, sizeof(relay_key))) {
+		pause_for_enter("A valid relay key or relay-key.txt file is required to continue.");
 		return 1;
 	}
 
@@ -413,18 +484,6 @@ int main(int argc, char* argv[]) {
 	}
 	log_msg("[OK] Installed team-color mic overlay (version.dll)");
 
-	char local_appdata[MAX_PATH];
-	if (SHGetFolderPathA(NULL, CSIDL_LOCAL_APPDATA, NULL, SHGFP_TYPE_CURRENT, local_appdata) != S_OK) {
-		log_msg("[ERROR] Failed to get LocalAppData path");
-		return 1;
-	}
-	char key_dir[MAX_PATH];
-	sprintf_s(key_dir, sizeof(key_dir), "%s\\UT4VoiceRelay", local_appdata);
-	if (!ensure_directory(key_dir)) {
-		return 1;
-	}
-	char key_file[MAX_PATH];
-	sprintf_s(key_file, sizeof(key_file), "%s\\relay-key.txt", key_dir);
 	FILE* kf = NULL;
 	if (fopen_s(&kf, key_file, "w") != 0 || kf == NULL) {
 		log_msg("[ERROR] Failed to write relay key file: %s", key_file);

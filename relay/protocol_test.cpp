@@ -64,17 +64,26 @@ int main() {
 	Frame blueVoice{p::audio, {'V','B','V','1',2,1,0,0,0xBB}};
 	Frame yellowVoice{p::audio, {'V','B','V','1',0,1,0,0,0xCC}};
 	Frame unknownVoice{p::audio, {'V','B','V','1',p::color_unknown,1,0,0,0xDD}};
-	teams.process(12, blueVoice);
-	teams.process(10, redVoice);
-	teams.process(11, redVoice);
-	auto unknownPermissive = teams.process(10, unknownVoice);
-	check(unknownPermissive.status == p::Status::ok && unknownPermissive.deliveries.size() == 2,
-		"unknown initial team keeps voice permissive while assignment is unresolved");
+	auto redStateA = teams.process(10, Frame{p::set_color, {1}});
+	auto redStateB = teams.process(11, Frame{p::set_color, {1}});
+	auto blueState = teams.process(12, Frame{p::set_color, {2}});
+	check(redStateA.status == p::Status::ok && redStateA.deliveries.empty() &&
+		redStateB.status == p::Status::ok && redStateB.deliveries.empty() &&
+		blueState.status == p::Status::ok && blueState.deliveries.empty(),
+		"clients publish team state without needing to speak first");
 	auto redOnly = teams.process(10, redVoice);
 	auto noCrossTeam = teams.process(12, blueVoice);
 	check(redOnly.deliveries.size() == 1 && redOnly.deliveries[0].recipient == 11 &&
 		noCrossTeam.deliveries.empty(), "red and blue team voice cannot cross teams");
-	teams.process(10, yellowVoice); teams.process(11, yellowVoice);
+	auto unknownClosed = teams.process(10, unknownVoice);
+	check(unknownClosed.status == p::Status::ok && unknownClosed.deliveries.empty(),
+		"unknown team voice fails closed instead of leaking across teams");
+	check(teams.process(10, Frame{p::set_color, {3}}).status == p::Status::invalid_payload &&
+		teams.process(99, Frame{p::set_color, {1}}).status == p::Status::not_joined,
+		"invalid or unjoined team-state updates are rejected");
+	teams.process(10, Frame{p::set_color, {0}});
+	teams.process(11, Frame{p::set_color, {0}});
+	teams.process(12, Frame{p::set_color, {0}});
 	auto ffaOnly = teams.process(10, yellowVoice);
 	check(ffaOnly.deliveries.size() == 2, "yellow free-for-all voice reaches all match participants");
 
@@ -99,8 +108,9 @@ int main() {
 	std::vector<std::uint8_t> wire;
 	check(maximum.status == p::Status::ok && maximum.deliveries.size() == 1 &&
 		maximum.deliveries[0].frame.payload.size() == Routing::max_payload_length &&
-		encode_frame(maximum.deliveries[0].frame, wire) && wire.size() == max_frame_body + 2,
-		"maximum audio delivery fits framing limit including sender ID");
+		encode_frame(maximum.deliveries[0].frame, wire) &&
+		wire.size() == Routing::max_payload_length + 3,
+		"maximum audio delivery fits application framing limit including sender ID");
 	check(reply_is(processor.process(2, Frame{p::leave, {1}}), 2, p::leave, p::Status::invalid_payload) &&
 		processor.process(sender, audio).deliveries.size() == 1, "malformed leave preserves membership");
 	auto departed = processor.process(2, Frame{p::leave, {}});

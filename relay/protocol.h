@@ -16,6 +16,8 @@ namespace protocol {
 constexpr std::uint8_t join = 1;
 constexpr std::uint8_t leave = 2;
 constexpr std::uint8_t audio = 3;
+constexpr std::uint8_t set_color = 4;
+constexpr std::uint8_t set_name = 5;
 constexpr std::uint8_t reply = 0x80;
 constexpr std::uint8_t audio_delivery = 0x81;
 constexpr std::uint8_t sender_departed = 0x82;
@@ -68,6 +70,25 @@ public:
 			response.deliveries.insert(response.deliveries.end(), outcome.deliveries.begin(), outcome.deliveries.end());
 			return response;
 		}
+		if (frame.type == set_color) {
+			if (frame.payload.size() != 1 ||
+				(frame.payload[0] != 0 && frame.payload[0] != 1 && frame.payload[0] != 2 &&
+					frame.payload[0] != color_unknown)) {
+				return {Status::invalid_payload, {}};
+			}
+			Route route = routing_.route(client, 1);
+			if (route.result != Result::ok) return {convert(route.result), {}};
+			colors_[client] = frame.payload[0];
+			return {Status::ok, {}};
+		}
+		if (frame.type == set_name) {
+			if (frame.payload.empty() || frame.payload.size() > 63)
+				return {Status::invalid_payload, {}};
+			Route route = routing_.route(client, 1);
+			if (route.result != Result::ok) return {convert(route.result), {}};
+			names_[client] = std::string(reinterpret_cast<const char*>(frame.payload.data()), frame.payload.size());
+			return {Status::ok, {}};
+		}
 		if (frame.type == audio) {
 			if (frame.payload.empty() || frame.payload.size() > max_audio_length)
 				return acknowledge(client, frame.type, Status::invalid_payload);
@@ -87,11 +108,18 @@ public:
 			if (versioned) colors_[client] = senderColor;
 			for (ClientId recipient : route.recipients) {
 				if (versioned) {
-					auto recipientColor = colors_.find(recipient);
-					const std::uint8_t knownRecipientColor = recipientColor == colors_.end() ? color_unknown : recipientColor->second;
-					const bool senderIsTeam = senderColor == 1 || senderColor == 2;
-					const bool recipientIsTeam = knownRecipientColor == 1 || knownRecipientColor == 2;
-					if (senderIsTeam && recipientIsTeam && knownRecipientColor != senderColor) continue;
+					// Yellow is free-for-all and reaches everyone in the match room.
+					// Team voice is fail-closed: a red/blue sender reaches only a
+					// recipient that has explicitly published the same team. Unknown
+					// state never leaks team audio to an opponent while replication is
+					// still resolving the recipient's team.
+					if (senderColor == color_unknown) continue;
+					if (senderColor == 1 || senderColor == 2) {
+						auto recipientColor = colors_.find(recipient);
+						const std::uint8_t knownRecipientColor = recipientColor == colors_.end() ?
+							color_unknown : recipientColor->second;
+						if (knownRecipientColor != senderColor) continue;
+					}
 				}
 				outcome.deliveries.push_back({recipient, forwarded});
 			}
@@ -104,6 +132,7 @@ public:
 		Route previous = routing_.route(client, 1);
 		Outcome outcome{convert(routing_.leave(client)), {}};
 		colors_.erase(client);
+		names_.erase(client);
 		if (outcome.status == Status::ok) append_departures(outcome, client, previous.recipients);
 		return outcome;
 	}
@@ -135,6 +164,7 @@ private:
 
 	Routing routing_;
 	std::unordered_map<ClientId, std::uint8_t> colors_;
+	std::unordered_map<ClientId, std::string> names_;
 };
 
 } // namespace protocol

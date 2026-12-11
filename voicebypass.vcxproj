@@ -108,6 +108,8 @@
     <Text Include="audio\README.txt" />
     <Text Include="build-status.txt" />
     <Text Include="dist\Contabo-Relay\INSTALL.txt" />
+    <Text Include="dist\UT4-Voice-Client-v29\README.txt" />
+    <Text Include="dist\UT4-Voice-Client-v30\README.txt" />
     <Text Include="dist\UT4VoiceClient\INSTALL.txt" />
     <Text Include="dist\UT4VoiceRelay-Standalone\QUICK_START.txt" />
     <Text Include="dist\UT4VoiceRelay-Standalone\README.txt" />

@@ -213,6 +213,8 @@ Win32Lock g_live_name_lock;
 std::wstring g_live_display_name;
 std::string g_own_party_id;
 LONG g_live_speaker_color = vb_mic_overlay::color_unknown;
+ULONGLONG g_live_match_room_changed_tick = 0;
+bool g_ignore_initial_open_mic_sync = false;
 stub_sdk::MatchColorTracker g_match_color_tracker;
 stub_sdk::MatchRoomTracker g_match_room_tracker;
 std::string g_live_match_room;
@@ -252,10 +254,26 @@ void scanLogChunkForName(const std::string& chunk) {
 		size_t end = chunk.find_first_of("\r\n", pos);
 		if (end == std::string::npos) end = chunk.size();
 		std::string line = chunk.substr(pos, end - pos);
+		const std::string previousRoom = g_match_room_tracker.room();
 		g_match_room_tracker.on_load_map(line);
 		roomUpdated = true;
+		const bool newRoom = g_match_room_tracker.room() != previousRoom;
+		if (newRoom) {
+			std::lock_guard<Win32Lock> guard(g_live_name_lock);
+			g_live_match_room_changed_tick = GetTickCount64();
+		}
 		const auto matchColor = g_match_color_tracker.on_load_map(line);
-		if (matchColor != stub_sdk::MatchColor::unchanged) {
+		// A genuinely new match/server room may legitimately have no team
+		// assigned yet, so resetting to unknown there is correct. But a later
+		// LoadMap line within the SAME continuing match/room (e.g. a
+		// transient Team=255 tick on respawn or a mid-match travel line)
+		// must never clobber an already-detected color: the
+		// YouAreOnRedTeam/YouAreOnBlueTeam announcer line that set it only
+		// logs once per side per session, so an unknown reset here can never
+		// be recovered for the rest of the match -- which fails closed at
+		// the relay and silences voice to everyone, not just the wrong team.
+		if (matchColor != stub_sdk::MatchColor::unchanged &&
+			(matchColor != stub_sdk::MatchColor::unknown || newRoom)) {
 			LONG color = vb_mic_overlay::color_unknown;
 			if (matchColor == stub_sdk::MatchColor::yellow) color = vb_mic_overlay::color_yellow;
 			else if (matchColor == stub_sdk::MatchColor::red) color = vb_mic_overlay::color_red;
@@ -396,26 +414,38 @@ LONG resolveWireSpeakerColor() {
 		if (_wcsicmp(team, L"yellow") == 0 || _wcsicmp(team, L"ffa") == 0) return vb_mic_overlay::color_yellow;
 	}
 	LONG logColor;
+	ULONGLONG roomChangedTick;
 	{
 		std::lock_guard<Win32Lock> guard(g_live_name_lock);
 		logColor = g_live_speaker_color;
+		roomChangedTick = g_live_match_room_changed_tick;
 	}
-	// An explicit FFA game mode remains yellow. Team matches normally have
-	// Team=255 in the travel URL, so prefer the live AUTPlayerState callback
-	// value that version.dll publishes after replication assigns the initial side.
-	if (logColor == vb_mic_overlay::color_yellow) return logColor;
+
+	// The overlay observes the authoritative local PlayerState directly. It
+	// must win over the announcer/log parser: that parser often reports only
+	// the first side seen in a match, so its cached value becomes stale after a
+	// second team switch and would make the relay route audio to the wrong team.
+	ensureMicOverlayMappingOpen();
 	if (g_mic_overlay_state) {
-		LONG liveColor = g_mic_overlay_state->speakers[0].color;
-		if (liveColor == vb_mic_overlay::color_red || liveColor == vb_mic_overlay::color_blue)
+		const LONGLONG updated = InterlockedCompareExchange64(
+			&g_mic_overlay_state->localTeamUpdatedTick, 0, 0);
+		const LONG liveColor = g_mic_overlay_state->speakers[0].color;
+		if (updated != 0 && static_cast<ULONGLONG>(updated) >= roomChangedTick &&
+			(liveColor == vb_mic_overlay::color_yellow || liveColor == vb_mic_overlay::color_red ||
+				liveColor == vb_mic_overlay::color_blue)) {
 			return liveColor;
+		}
 	}
-	return logColor;
+
+	// Use the log-derived color only when the live local PlayerState has not
+	// been observed yet.
+	return logColor != vb_mic_overlay::color_unknown ? logColor : vb_mic_overlay::color_unknown;
 }
 
 LONG resolveLocalSpeakerColor() {
 	// Team=255 is genuinely unknown during initial match assignment. Keep that
-	// state visible to the overlay instead of pretending it is free-for-all;
-	// the relay treats unknown as permissive until a real team is observed.
+	// state visible instead of pretending it is free-for-all; the relay blocks
+	// team delivery until a real local assignment is observed.
 	return resolveWireSpeakerColor();
 }
 
@@ -427,6 +457,23 @@ std::wstring resolveDisplayName() {
 	return g_live_display_name.empty() ? L"Player" : g_live_display_name;
 }
 
+// UT4's native "mute this player" scoreboard action (GameMutePlayer, see
+// d3d_overlay.cpp) is confirmed (2026-12-10 live trace) to be called with the
+// target's native account id string, not their display name -- a plain
+// name-based match can therefore never suppress a natively-muted player.
+// g_own_party_id is this client's own copy of that same id format, already
+// scraped from UnrealTournament.log's "PartyLeader=<id>" LoadMap line, so no
+// new memory reverse-engineering is needed: it is simply stamped onto every
+// outgoing wire packet alongside the display name, and every other client
+// then compares it directly against its own native mute list.
+std::string resolveLocalPlayerId() {
+	char envId[40]{};
+	DWORD len = GetEnvironmentVariableA("VB_PLAYER_ID", envId, static_cast<DWORD>(std::size(envId)));
+	if (len > 0 && len < std::size(envId)) return envId;
+	std::lock_guard<Win32Lock> guard(g_live_name_lock);
+	return g_own_party_id;
+}
+
 void fillWireIdentity(char* name, std::size_t capacity, std::uint8_t* color) {
 	if (!name || capacity == 0 || !color) return;
 	std::wstring displayName = resolveDisplayName();
@@ -434,6 +481,13 @@ void fillWireIdentity(char* name, std::size_t capacity, std::uint8_t* color) {
 		static_cast<int>(capacity), nullptr, nullptr);
 	if (converted <= 0) strcpy_s(name, capacity, "Player");
 	*color = static_cast<std::uint8_t>(resolveWireSpeakerColor());
+}
+
+void fillWireId(char* id, std::size_t capacity) {
+	if (!id || capacity == 0) return;
+	std::string playerId = resolveLocalPlayerId();
+	strcpy_s(id, capacity, "");
+	if (!playerId.empty()) strncpy_s(id, capacity, playerId.c_str(), _TRUNCATE);
 }
 
 void publishMicOverlayState(bool speaking, double energy) {
@@ -478,6 +532,44 @@ void publishRemoteMicOverlayState(std::uint64_t sender, bool speaking, double en
 	InterlockedIncrement(&g_mic_overlay_state->generation);
 }
 
+bool isNativeGameMuted(const char* name, const char* id) {
+	ensureMicOverlayMappingOpen();
+	if (!g_mic_overlay_state) return false;
+	// The native mute list (see PublishNativeMuteList in d3d_overlay.cpp)
+	// actually stores whatever raw string GameMutePlayer() was called with,
+	// which is the target's account id, not a display name. Matching by id
+	// is authoritative whenever the remote sender has one; the name match is
+	// kept only as a fallback for senders whose id has not resolved yet.
+	std::wstring wideId = id && *id ? utf8ToWide(id) : std::wstring();
+	std::wstring wideName = name && *name ? utf8ToWide(name) : std::wstring();
+	if (wideId.empty() && wideName.empty()) return false;
+	for (int attempt = 0; attempt < 3; ++attempt) {
+		LONG generationBefore = InterlockedCompareExchange(&g_mic_overlay_state->mutedGeneration, 0, 0);
+		if ((generationBefore & 1) != 0) continue;
+		LONG count = InterlockedCompareExchange(&g_mic_overlay_state->mutedCount, 0, 0);
+		if (count < 0) count = 0;
+		if (count > static_cast<LONG>(vb_mic_overlay::kMaxMutedPlayers))
+			count = static_cast<LONG>(vb_mic_overlay::kMaxMutedPlayers);
+		bool matched = false;
+		for (LONG i = 0; i < count; ++i) {
+			const wchar_t* mutedEntry = g_mic_overlay_state->mutedPlayers[i].displayName;
+			if (!mutedEntry[0]) continue;
+			if (!wideId.empty() && CompareStringOrdinal(wideId.c_str(), -1, mutedEntry, -1, TRUE) == CSTR_EQUAL) {
+				matched = true;
+				break;
+			}
+			if (!wideName.empty() && CompareStringOrdinal(wideName.c_str(), -1, mutedEntry, -1, TRUE) == CSTR_EQUAL) {
+				matched = true;
+				break;
+			}
+		}
+		MemoryBarrier();
+		LONG generationAfter = InterlockedCompareExchange(&g_mic_overlay_state->mutedGeneration, 0, 0);
+		if (generationBefore == generationAfter && (generationAfter & 1) == 0) return matched;
+	}
+	return false;
+}
+
 Win32Lock g_participant_event_lock;
 std::uint64_t g_participant_generation = 0;
 std::string g_participant_group;
@@ -511,6 +603,12 @@ struct AudioBridgeLogHookInstaller {
 		};
 		stub_sdk::AudioBridge::identity_hook = [](char* name, std::size_t capacity, std::uint8_t* color) {
 			fillWireIdentity(name, capacity, color);
+		};
+		stub_sdk::AudioBridge::id_hook = [](char* id, std::size_t capacity) {
+			fillWireId(id, capacity);
+		};
+		stub_sdk::AudioBridge::participant_mute_hook = [](const char* name, const char* id) {
+			return isNativeGameMuted(name, id);
 		};
 		stub_sdk::AudioBridge::remote_activity_hook = [](std::uint64_t sender, bool speaking, double energy,
 			std::uint8_t color, const char* name) {
@@ -1517,9 +1615,10 @@ int issue(void* request, int* count) {
 	if (STUB_SESSION_ADD_SUCCESS && subtype == 8 && status == 0) {
 		ensureLogTailThreadStarted();
 		// UT4 sends one initial muted=true sync even when its UI is configured
-		// for open mic, then sends no unmute transition. Explicit open-mic
-		// installations must clear that stale state before each bridge start.
-		if (forceOpenMicEnabled()) g_audio_bridge.set_muted(false);
+		// for open mic, then sends no unmute transition. Ignore only that first
+		// stale startup mute; subsequent user mute requests must still work.
+		g_ignore_initial_open_mic_sync = forceOpenMicEnabled();
+		if (g_ignore_initial_open_mic_sync) g_audio_bridge.set_muted(false);
 		// resolveRelayHost() lets a real deployment point every player at the
 		// same shared relay_server.exe (e.g. a VPS or one player's port-
 		// forwarded machine) via VIVOX_RELAY_HOST; without this, every
@@ -1540,8 +1639,10 @@ int issue(void* request, int* count) {
 		// before calling vx_issue_request, writes the normalized mute bool
 		// (0/1) into request +0x38 as a 32-bit value.
 		bool requestedMuted = read32(request, 0x38) != 0;
-		bool effectiveMuted = forceOpenMicEnabled() ? false : requestedMuted;
-		stubTracef("audio-bridge: mic-mute requested=%d effective=%d openMic=%d", requestedMuted ? 1 : 0, effectiveMuted ? 1 : 0, forceOpenMicEnabled() ? 1 : 0);
+		bool ignoredStartupMute = g_ignore_initial_open_mic_sync && requestedMuted;
+		g_ignore_initial_open_mic_sync = false;
+		bool effectiveMuted = ignoredStartupMute ? false : requestedMuted;
+		stubTracef("audio-bridge: mic-mute requested=%d effective=%d openMic=%d ignoredStartup=%d", requestedMuted ? 1 : 0, effectiveMuted ? 1 : 0, forceOpenMicEnabled() ? 1 : 0, ignoredStartupMute ? 1 : 0);
 		g_audio_bridge.set_muted(effectiveMuted);
 	} else if (subtype == 27) {
 		// session_set_participant_mute_for_me: request +0x38 is the plugin-
@@ -1549,10 +1650,10 @@ int issue(void* request, int* count) {
 		// it is a freed/owned request field, consistent with the other
 		// string fields read via readPointer elsewhere in this function);
 		// +0x44 is the 32-bit mute bool written by vx_req_session_set_
-		// participant_mute_for_me_create's own caller. AudioBridge matches
-		// this key against incoming senders' plain display names (see
-		// audio_bridge.h's normalizeKey) since the exact URI format this
-		// request uses has not been independently disassembled.
+		// participant_mute_for_me_create's own caller. This remains a
+		// compatibility fallback for callers that use Vivox directly; UT4's
+		// scoreboard mute path is handled authoritatively through the
+		// UUTLocalPlayer::GameMuteList hook in version.dll.
 		void* participantField = readPointer(request, 0x38);
 		const char* participantUri = participantField ? static_cast<const char*>(participantField) : "";
 		bool participantMuted = read32(request, 0x44) != 0;

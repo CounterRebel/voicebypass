@@ -32,8 +32,26 @@ namespace {
 
 using PresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
 using NotifyTeamChangedFn = void(__fastcall*)(void*);
+struct UnrealFString {
+	const wchar_t* data;
+	std::int32_t count;
+	std::int32_t capacity;
+};
+struct UnrealFStringArray {
+	const UnrealFString* data;
+	std::int32_t count;
+	std::int32_t capacity;
+};
+using GameMutePlayerFn = void(__fastcall*)(void*, const UnrealFString&);
+using UpdateVoiceMuteListFn = void(__fastcall*)(void*);
+using GameMuteListOffsetFn = unsigned int(*)();
 PresentFn g_origPresent = nullptr;
 NotifyTeamChangedFn g_origNotifyTeamChanged = nullptr;
+GameMutePlayerFn g_origGameMutePlayer = nullptr;
+UpdateVoiceMuteListFn g_origUpdateVoiceMuteList = nullptr;
+GameMuteListOffsetFn g_gameMuteListOffset = nullptr;
+PVOID volatile g_localPlayerObject = nullptr;
+PVOID volatile g_localPlayerStateObject = nullptr;
 
 constexpr std::size_t kPlayerStateOwnerOffset = 0x98;
 constexpr std::size_t kPlayerControllerPlayerOffset = 0x3F0;
@@ -47,6 +65,13 @@ LONG g_micMappingAttempted = 0;
 bool EnsureMicMapping() {
 	if (!g_micMapping && InterlockedCompareExchange(&g_micMappingAttempted, 1, 0) == 0) {
 		g_micMapping = vb_mic_overlay::OpenMicStateMapping(&g_micState);
+		if (g_micMapping && g_micState) {
+			// The named mapping can outlive a previous UT4 process. Do not let
+			// that process's team assignment be reused before this process has
+			// observed its own local PlayerState.
+			g_micState->speakers[0].color = vb_mic_overlay::color_unknown;
+			InterlockedExchange64(&g_micState->localTeamUpdatedTick, 0);
+		}
 	}
 	return g_micMapping && g_micState;
 }
@@ -54,7 +79,46 @@ bool EnsureMicMapping() {
 void PublishLocalTeam(LONG color) {
 	if (!EnsureMicMapping()) return;
 	g_micState->speakers[0].color = color;
+	InterlockedExchange64(&g_micState->localTeamUpdatedTick, static_cast<LONGLONG>(GetTickCount64()));
 	InterlockedIncrement(&g_micState->generation);
+}
+
+void PublishNativeMuteList(void* localPlayer) {
+	if (!localPlayer || !g_gameMuteListOffset) return;
+	wchar_t names[vb_mic_overlay::kMaxMutedPlayers][64]{};
+	LONG count = 0;
+	__try {
+		const unsigned int offset = g_gameMuteListOffset();
+		const auto* bytes = static_cast<const std::uint8_t*>(localPlayer);
+		const auto* list = reinterpret_cast<const UnrealFStringArray*>(bytes + offset);
+		if (list->count < 0 || list->count > 1024 || (list->count > 0 && !list->data)) return;
+		const std::int32_t limit = list->count < static_cast<std::int32_t>(vb_mic_overlay::kMaxMutedPlayers) ?
+			list->count : static_cast<std::int32_t>(vb_mic_overlay::kMaxMutedPlayers);
+		for (std::int32_t i = 0; i < limit; ++i) {
+			const UnrealFString& name = list->data[i];
+			if (!name.data || name.count <= 0 || name.count > 1024) continue;
+			std::size_t length = static_cast<std::size_t>(name.count);
+			if (length > 0 && name.data[length - 1] == L'\0') --length;
+			if (length == 0) continue;
+			if (length >= std::size(names[0])) length = std::size(names[0]) - 1;
+			wmemcpy(names[count], name.data, length);
+			names[count][length] = L'\0';
+			++count;
+		}
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		VB_LOG("[overlay] native game mute list read faulted code=0x%08lX",
+			static_cast<unsigned long>(GetExceptionCode()));
+		return;
+	}
+	if (!EnsureMicMapping()) return;
+	InterlockedIncrement(&g_micState->mutedGeneration);
+	ZeroMemory(g_micState->mutedPlayers, sizeof(g_micState->mutedPlayers));
+	for (LONG i = 0; i < count; ++i)
+		wcsncpy_s(g_micState->mutedPlayers[i].displayName, names[i], _TRUNCATE);
+	InterlockedExchange(&g_micState->mutedCount, count);
+	MemoryBarrier();
+	InterlockedIncrement(&g_micState->mutedGeneration);
+	VB_LOG("[overlay] native game mute list published count=%ld", count);
 }
 
 bool TryReadLocalTeam(void* playerState, std::uint8_t* team, LONG* color) {
@@ -65,12 +129,24 @@ bool TryReadLocalTeam(void* playerState, std::uint8_t* team, LONG* color) {
 		if (!owner) return false;
 		const auto* controller = static_cast<const std::uint8_t*>(owner);
 		void* player = *reinterpret_cast<void* const*>(controller + kPlayerControllerPlayerOffset);
-		if (!player) return false;
+		void* localPlayer = InterlockedCompareExchangePointer(&g_localPlayerObject, nullptr, nullptr);
+		if (!player || !localPlayer || player != localPlayer) return false;
+		void* localState = InterlockedCompareExchangePointer(&g_localPlayerStateObject, nullptr, nullptr);
+		if (!localState) {
+			if (InterlockedCompareExchangePointer(&g_localPlayerStateObject, playerState, nullptr) != nullptr)
+				return false;
+		} else if (localState != playerState) {
+			// A team switch or respawn can replace the local PlayerState while the
+			// owning UUTLocalPlayer remains the same; accepting the new state keeps
+			// the relay in sync with the current assignment instead of freezing the
+			// previous team forever.
+			InterlockedExchangePointer(&g_localPlayerStateObject, playerState);
+		}
 
 		void* teamInfo = *reinterpret_cast<void* const*>(state + kPlayerStateTeamOffset);
 		if (!teamInfo) {
 			*team = 255;
-			*color = vb_mic_overlay::color_yellow;
+			*color = vb_mic_overlay::color_unknown;
 			return true;
 		}
 
@@ -92,27 +168,81 @@ void __fastcall NotifyTeamChangedDetour(void* playerState) {
 	std::uint8_t team = 255;
 	LONG color = vb_mic_overlay::color_unknown;
 	if (!TryReadLocalTeam(playerState, &team, &color)) return;
+	if (color == vb_mic_overlay::color_unknown) return;
 	PublishLocalTeam(color);
 	VB_LOG("[overlay] local team assignment team=%u color=%ld", static_cast<unsigned>(team), color);
 }
 
-DWORD WINAPI InstallTeamHookThread(LPVOID) {
-	for (int attempt = 0; attempt < 600; ++attempt) {
+void __fastcall GameMutePlayerDetour(void* localPlayer, const UnrealFString& playerName) {
+	if (InterlockedExchangePointer(&g_localPlayerObject, localPlayer) != localPlayer)
+		InterlockedExchangePointer(&g_localPlayerStateObject, nullptr);
+	g_origGameMutePlayer(localPlayer, playerName);
+	PublishNativeMuteList(localPlayer);
+	__try {
+		VB_LOG("[overlay] GameMutePlayer applied target=%.*ls",
+			playerName.data && playerName.count > 0 ? playerName.count - 1 : 0,
+			playerName.data ? playerName.data : L"");
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		VB_LOG("[overlay] GameMutePlayer target log faulted");
+	}
+}
+
+void __fastcall UpdateVoiceMuteListDetour(void* localPlayer) {
+	if (InterlockedExchangePointer(&g_localPlayerObject, localPlayer) != localPlayer)
+		InterlockedExchangePointer(&g_localPlayerStateObject, nullptr);
+	g_origUpdateVoiceMuteList(localPlayer);
+	PublishNativeMuteList(localPlayer);
+	VB_LOG("[overlay] UpdateVoiceMuteList applied");
+}
+
+DWORD WINAPI InstallGameStateHooksThread(LPVOID) {
+	bool teamHookInstalled = false;
+	bool muteHookInstalled = false;
+	bool muteListHookInstalled = false;
+	for (int attempt = 0; attempt < 600 && (!teamHookInstalled || !muteHookInstalled || !muteListHookInstalled); ++attempt) {
 		HMODULE game = GetModuleHandleW(L"UE4-UnrealTournament-Win64-Shipping.dll");
 		if (game) {
-			void* notify = reinterpret_cast<void*>(GetProcAddress(game,
-				"?NotifyTeamChanged_Implementation@AUTPlayerState@@UEAAXXZ"));
-			if (notify &&
-				MH_CreateHook(notify, &NotifyTeamChangedDetour,
-					reinterpret_cast<void**>(&g_origNotifyTeamChanged)) == MH_OK &&
-				MH_EnableHook(notify) == MH_OK) {
-				VB_LOG("[overlay] AUTPlayerState::NotifyTeamChanged_Implementation hook installed at %p", notify);
-				return 0;
+			if (!teamHookInstalled) {
+				void* notify = reinterpret_cast<void*>(GetProcAddress(game,
+					"?NotifyTeamChanged_Implementation@AUTPlayerState@@UEAAXXZ"));
+				if (notify &&
+					MH_CreateHook(notify, &NotifyTeamChangedDetour,
+						reinterpret_cast<void**>(&g_origNotifyTeamChanged)) == MH_OK &&
+					MH_EnableHook(notify) == MH_OK) {
+					teamHookInstalled = true;
+					VB_LOG("[overlay] AUTPlayerState::NotifyTeamChanged_Implementation hook installed at %p", notify);
+				}
+			}
+			if (!muteHookInstalled) {
+				void* mute = reinterpret_cast<void*>(GetProcAddress(game,
+					"?GameMutePlayer@UUTLocalPlayer@@QEAAXAEBVFString@@@Z"));
+				g_gameMuteListOffset = reinterpret_cast<GameMuteListOffsetFn>(GetProcAddress(game,
+					"?__PPO__GameMuteList@UUTLocalPlayer@@SAIXZ"));
+				if (mute && g_gameMuteListOffset &&
+					MH_CreateHook(mute, &GameMutePlayerDetour,
+						reinterpret_cast<void**>(&g_origGameMutePlayer)) == MH_OK &&
+					MH_EnableHook(mute) == MH_OK) {
+					muteHookInstalled = true;
+					VB_LOG("[overlay] UUTLocalPlayer::GameMutePlayer hook installed at %p", mute);
+				}
+			}
+			if (!muteListHookInstalled) {
+				void* updateMuteList = reinterpret_cast<void*>(GetProcAddress(game,
+					"?UpdateVoiceMuteList@UUTLocalPlayer@@QEAAXXZ"));
+				if (updateMuteList && g_gameMuteListOffset &&
+					MH_CreateHook(updateMuteList, &UpdateVoiceMuteListDetour,
+						reinterpret_cast<void**>(&g_origUpdateVoiceMuteList)) == MH_OK &&
+					MH_EnableHook(updateMuteList) == MH_OK) {
+					muteListHookInstalled = true;
+					VB_LOG("[overlay] UUTLocalPlayer::UpdateVoiceMuteList hook installed at %p", updateMuteList);
+				}
 			}
 		}
-		Sleep(100);
+		if (!teamHookInstalled || !muteHookInstalled || !muteListHookInstalled) Sleep(100);
 	}
-	VB_LOG("[overlay] failed to install AUTPlayerState::NotifyTeamChanged_Implementation hook");
+	if (!teamHookInstalled) VB_LOG("[overlay] failed to install AUTPlayerState team hook");
+	if (!muteHookInstalled) VB_LOG("[overlay] failed to install UUTLocalPlayer game-mute hook");
+	if (!muteListHookInstalled) VB_LOG("[overlay] failed to install UUTLocalPlayer voice-mute-list hook");
 	return 0;
 }
 
@@ -506,7 +636,7 @@ void VbInstallMicOverlay(void) {
 	if (!HookPresentViaDummySwapChain()) {
 		VB_LOG("[overlay] failed to install Present hook");
 	}
-	HANDLE thread = CreateThread(nullptr, 0, InstallTeamHookThread, nullptr, 0, nullptr);
+	HANDLE thread = CreateThread(nullptr, 0, InstallGameStateHooksThread, nullptr, 0, nullptr);
 	if (thread) CloseHandle(thread);
-	else VB_LOG("[overlay] failed to start team hook installer");
+	else VB_LOG("[overlay] failed to start game-state hook installer");
 }
