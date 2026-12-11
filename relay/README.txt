@@ -54,10 +54,28 @@ queue to 32768 bytes. Invalid frames and slow clients are disconnected.
 Before processing application frames, the server requires mutual challenge
 authentication with a 256-bit pre-shared key from VIVOX_RELAY_KEY. Traffic is
 then protected with direction-specific AES-256-GCM keys, monotonically
-increasing sequence numbers, tamper detection, and replay rejection. There is still no idle timeout or account authentication beyond the shared
-key; the published display name is diagnostic client input, not an identity
-proof. Restrict the port with the host firewall. Server calls must be
-serialized.
+increasing sequence numbers, tamper detection, and replay rejection. There is
+still no idle timeout. Restrict the port with the host firewall. Server calls
+must be serialized.
+
+ticket.h defines a per-account authentication ticket that is independent of
+the shared transport key: a 57-byte structure of version, 16-byte account ID,
+8-byte big-endian expiry (Unix seconds), and a 32-byte HMAC-SHA-256 signature
+over the preceding bytes, keyed by a separate ticket-signing key. issue_ticket
+mints a ticket and is meant to be called only by a trusted, separate
+ticket-issuing service (not the relay or the game client) once it has
+validated a player's existing UT4MasterServer login. verify_ticket checks the
+length, version, signature (constant-time compare) and expiry, returning the
+embedded account ID on success; the caller supplies the current Unix time so
+verification stays deterministic and testable. protocol::Processor has an
+opt-in constructor overload that takes a ticket-signing key (and optionally an
+injectable clock); when used, every client must send a type-6 auth_ticket
+frame with a valid, unexpired ticket before join/leave/audio/set_color/
+set_name are accepted, otherwise the reply carries the new status 7
+(unauthenticated). The published display name remains diagnostic client
+input, not an identity proof, even when ticket authentication is enabled.
+The default (no-argument) Processor constructor keeps the prior,
+unauthenticated behavior unchanged.
 
 client.h provides an experimental nonblocking Windows frame transport. Call
 connect_loopback with a nonzero port for local testing, or connect with an
@@ -127,5 +145,11 @@ Run the isolated tests from an x64 MSVC developer command prompt:
   relay\secure_transport_test.exe
   cl /nologo /W4 /WX /EHsc /std:c++17 relay\secure_integration_test.cpp /Fe:relay\secure_integration_test.exe /Fo:relay\secure_integration_test.obj
   relay\secure_integration_test.exe
+  cl /nologo /W4 /WX /EHsc /std:c++17 relay\ticket_test.cpp /Fe:relay\ticket_test.exe /Fo:relay\ticket_test.obj
+  relay\ticket_test.exe
+  cl /nologo /W4 /WX /EHsc /std:c++17 relay\protocol_auth_test.cpp /Fe:relay\protocol_auth_test.exe /Fo:relay\protocol_auth_test.obj
+  relay\protocol_auth_test.exe
 
-The stub_sdk CMake build also registers both security tests with CTest.
+The stub_sdk CMake build also registers all four of these tests with CTest
+(vivox_secure_transport_test, vivox_secure_integration_test, vivox_ticket_test,
+vivox_protocol_auth_test).

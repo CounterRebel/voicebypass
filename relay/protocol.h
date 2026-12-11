@@ -2,8 +2,11 @@
 #pragma once
 
 #include "framing.h"
+#include "ticket.h"
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <stdexcept>
 #include <string_view>
 #include <unordered_map>
@@ -18,6 +21,7 @@ constexpr std::uint8_t leave = 2;
 constexpr std::uint8_t audio = 3;
 constexpr std::uint8_t set_color = 4;
 constexpr std::uint8_t set_name = 5;
+constexpr std::uint8_t auth_ticket = 6;
 constexpr std::uint8_t reply = 0x80;
 constexpr std::uint8_t audio_delivery = 0x81;
 constexpr std::uint8_t sender_departed = 0x82;
@@ -32,7 +36,8 @@ enum class Status : std::uint8_t {
 	capacity_reached = 3,
 	not_joined = 4,
 	invalid_payload = 5,
-	unknown_command = 6
+	unknown_command = 6,
+	unauthenticated = 7
 };
 
 struct Delivery {
@@ -47,8 +52,29 @@ struct Outcome {
 
 class Processor {
 public:
+	Processor() = default;
+
+	// Enables per-account ticket authentication (relay/ticket.h): every client
+	// must send a valid auth_ticket frame before join/leave/audio/set_color/
+	// set_name are accepted. Default-constructed Processor keeps the old,
+	// unauthenticated behavior unchanged so existing tests/usages are unaffected.
+	explicit Processor(const secure::Key& ticket_key,
+		std::function<std::uint64_t()> clock = &unix_time_now)
+		: ticket_key_(ticket_key), clock_(std::move(clock)), auth_required_(true) {}
+
 	Outcome process(ClientId client, const Frame& frame) {
 		if (client == 0) return {Status::invalid_client, {}};
+		if (frame.type == auth_ticket) {
+			if (!auth_required_) return acknowledge(client, frame.type, Status::unknown_command);
+			std::array<std::uint8_t, Ticket::account_id_size> account_id{};
+			std::string error;
+			if (!verify_ticket(ticket_key_, frame.payload, clock_(), account_id, error))
+				return acknowledge(client, frame.type, Status::invalid_payload);
+			authenticated_[client] = account_id;
+			return acknowledge(client, frame.type, Status::ok);
+		}
+		if (auth_required_ && authenticated_.find(client) == authenticated_.end())
+			return acknowledge(client, frame.type, Status::unauthenticated);
 		if (frame.type == join) {
 			if (frame.payload.empty() || frame.payload.size() > Routing::max_channel_length)
 				return acknowledge(client, frame.type, Status::invalid_channel);
@@ -133,6 +159,7 @@ public:
 		Outcome outcome{convert(routing_.leave(client)), {}};
 		colors_.erase(client);
 		names_.erase(client);
+		authenticated_.erase(client);
 		if (outcome.status == Status::ok) append_departures(outcome, client, previous.recipients);
 		return outcome;
 	}
@@ -165,6 +192,10 @@ private:
 	Routing routing_;
 	std::unordered_map<ClientId, std::uint8_t> colors_;
 	std::unordered_map<ClientId, std::string> names_;
+	secure::Key ticket_key_{};
+	std::function<std::uint64_t()> clock_ = &unix_time_now;
+	bool auth_required_ = false;
+	std::unordered_map<ClientId, std::array<std::uint8_t, Ticket::account_id_size>> authenticated_;
 };
 
 } // namespace protocol

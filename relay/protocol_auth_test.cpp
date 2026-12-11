@@ -1,0 +1,96 @@
+// Tests that per-account ticket authentication (relay/ticket.h) can be
+// enabled in Processor without changing behavior for the default,
+// unauthenticated constructor used by protocol_test.cpp and production code
+// that has not opted in.
+#include "protocol.h"
+#include <cstdio>
+#include <vector>
+
+namespace {
+using namespace voice_relay;
+namespace p = voice_relay::protocol;
+int failures = 0;
+
+void check(bool value, const char* text) {
+	std::printf("%s: %s\n", value ? "PASS" : "FAIL", text);
+	if (!value) ++failures;
+}
+
+secure::Key test_key(std::uint8_t offset = 0) {
+	secure::Key key{};
+	for (std::size_t i = 0; i < key.size(); ++i) key[i] = static_cast<std::uint8_t>(i + offset);
+	return key;
+}
+
+std::array<std::uint8_t, Ticket::account_id_size> test_account(std::uint8_t offset) {
+	std::array<std::uint8_t, Ticket::account_id_size> account{};
+	for (std::size_t i = 0; i < account.size(); ++i) account[i] = static_cast<std::uint8_t>(i + offset);
+	return account;
+}
+
+Frame make_auth_ticket_frame(const secure::Key& key, std::uint64_t expiry, std::uint8_t account_offset = 1) {
+	Ticket ticket;
+	ticket.account_id = test_account(account_offset);
+	ticket.expires_at_unix = expiry;
+	std::vector<std::uint8_t> encoded;
+	std::string error;
+	issue_ticket(key, ticket, encoded, error);
+	return Frame{p::auth_ticket, std::move(encoded)};
+}
+
+bool reply_is(const p::Outcome& outcome, ClientId recipient, std::uint8_t command, p::Status status) {
+	return outcome.status == status && outcome.deliveries.size() == 1 &&
+		outcome.deliveries[0].recipient == recipient && outcome.deliveries[0].frame.type == p::reply &&
+		outcome.deliveries[0].frame.payload == std::vector<std::uint8_t>{command, static_cast<std::uint8_t>(status)};
+}
+}
+
+int main() {
+	const secure::Key key = test_key();
+	const secure::Key wrong_key = test_key(1);
+	const ClientId client = 42;
+
+	// Default constructor: unchanged behavior, auth_ticket is simply unknown.
+	p::Processor unauthenticated;
+	check(reply_is(unauthenticated.process(client, Frame{p::join, {'r', 'e', 'd'}}), client, p::join, p::Status::ok),
+		"default Processor still allows join without any ticket");
+	check(reply_is(unauthenticated.process(client, Frame{p::auth_ticket, {}}), client, p::auth_ticket,
+		p::Status::unknown_command), "auth_ticket is an unrecognized command when auth is not enabled");
+
+	// Opt-in constructor with a fixed clock: gates every other command.
+	auto fixed_clock = []() -> std::uint64_t { return 1000; };
+	p::Processor gated(key, fixed_clock);
+	check(reply_is(gated.process(client, Frame{p::join, {'r', 'e', 'd'}}), client, p::join, p::Status::unauthenticated),
+		"join is rejected before a valid ticket is presented");
+	check(reply_is(gated.process(client, Frame{p::audio, {1}}), client, p::audio, p::Status::unauthenticated),
+		"audio is rejected before a valid ticket is presented");
+
+	Frame expired = make_auth_ticket_frame(key, 999);
+	check(reply_is(gated.process(client, expired), client, p::auth_ticket, p::Status::invalid_payload),
+		"an already-expired ticket is rejected");
+	check(reply_is(gated.process(client, Frame{p::join, {'r', 'e', 'd'}}), client, p::join, p::Status::unauthenticated),
+		"a rejected ticket does not authenticate the client");
+
+	Frame wrongSigner = make_auth_ticket_frame(wrong_key, 2000);
+	check(reply_is(gated.process(client, wrongSigner), client, p::auth_ticket, p::Status::invalid_payload),
+		"a ticket signed with the wrong key is rejected");
+
+	Frame valid = make_auth_ticket_frame(key, 2000);
+	check(reply_is(gated.process(client, valid), client, p::auth_ticket, p::Status::ok),
+		"a valid, unexpired ticket is accepted");
+	check(reply_is(gated.process(client, Frame{p::join, {'r', 'e', 'd'}}), client, p::join, p::Status::ok),
+		"join succeeds once authenticated");
+	Frame audioFrame{p::audio, {1}};
+	gated.process(99, valid);
+	gated.process(99, Frame{p::join, {'r', 'e', 'd'}});
+	auto delivered = gated.process(client, audioFrame);
+	check(delivered.status == p::Status::ok && delivered.deliveries.size() == 1 &&
+		delivered.deliveries[0].recipient == 99, "authenticated client can route audio normally");
+
+	auto disconnected = gated.disconnect(client);
+	check(disconnected.status == p::Status::ok, "disconnect succeeds for an authenticated client");
+	check(reply_is(gated.process(client, Frame{p::join, {'r', 'e', 'd'}}), client, p::join, p::Status::unauthenticated),
+		"disconnect clears authentication; the same client id must re-authenticate");
+
+	return failures ? 1 : 0;
+}
