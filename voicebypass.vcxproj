@@ -60,6 +60,7 @@
   </ItemGroup>
   <ItemGroup>
     <!-- Standalone executables are built separately, not linked into the proxy DLL. -->
+    <None Include="dist\Contabo-TicketService\Install-TicketService.ps1" />
     <None Include="src\client_installer.cpp" />
     <None Include="src\installer_client.cpp" />
     <None Include="src\local_team_state_test.cpp" />
@@ -115,6 +116,7 @@
     <Text Include="audio\README.txt" />
     <Text Include="build-status.txt" />
     <Text Include="dist\Contabo-Relay\INSTALL.txt" />
+    <Text Include="dist\Contabo-TicketService\INSTALL.txt" />
     <Text Include="dist\UT4-Voice-Client-v29\README.txt" />
     <Text Include="dist\UT4-Voice-Client-v30\README.txt" />
     <Text Include="dist\UT4VoiceClient\INSTALL.txt" />
