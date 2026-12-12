@@ -1,0 +1,65 @@
+CONTABO WINDOWS VPS - UT4 VOICE TICKET SERVICE
+(automatic per-account relay auth -- players never type or share a secret)
+
+This installs the second, independent service used by the "automatic login"
+feature. It is separate from, and does not replace, the existing voice relay
+(Contabo-Relay). You can install both on the same VPS, or on two different
+VPS instances -- it does not matter which, as long as both are reachable
+from players' PCs.
+
+1. Connect to the VPS with Remote Desktop (mstsc), the same way you did for
+   the relay.
+2. Copy the complete Contabo-TicketService folder to the VPS desktop.
+3. Right-click Install-TicketService.ps1 and choose Run with PowerShell.
+   If that option is blocked, open PowerShell as Administrator and run:
+
+   Set-ExecutionPolicy -Scope Process Bypass
+   & "$env:USERPROFILE\Desktop\Contabo-TicketService\Install-TicketService.ps1"
+
+4. The installer will, with no further input from you:
+   - generate a private 64-character VIVOX_TICKET_KEY and store it with
+	 locked-down file permissions (only you and SYSTEM can read it) --
+	 this key never needs to be shared with anyone, not even players
+   - install ticket_service.exe listening only on 127.0.0.1:8743
+	 (never directly reachable from the internet)
+   - download Caddy (a well-known, open-source reverse proxy) and use it
+	 to automatically obtain a real, publicly-trusted HTTPS certificate
+	 for this VPS's own public IP address, using the free sslip.io
+	 wildcard-DNS service -- no domain purchase or DNS setup needed
+   - open Windows Firewall for inbound TCP 443 (HTTPS) only
+   - register both ticket_service and Caddy as automatic startup tasks,
+	 so they survive a VPS reboot, just like the relay does
+5. At the end, the installer prints a line such as:
+
+	 Public endpoint: https://203-0-113-5.sslip.io/enroll
+
+   and a setx command such as:
+
+	 setx VIVOX_TICKET_HOST 203-0-113-5.sslip.io
+
+6. In the Contabo control panel, also allow inbound TCP 443 if a cloud
+   firewall is enabled for the VPS (same caveat as the relay's TCP 52020).
+
+PLAYER SETUP (one time per player, per PC):
+1. Copy tools/voice_login.exe to the player's PC (anywhere, e.g. next to
+   the UT4 shortcut).
+2. Run, once, as that Windows user:
+
+	 setx VIVOX_TICKET_HOST <the sslip.io host the installer printed>
+	 voice_login.exe
+
+   Enter the player's own UT4 account username and password when asked.
+   Nothing is shown on screen while typing the password, and it is never
+   written to disk or logged anywhere.
+3. On success it prints VOICE_LOGIN_OK. From then on, every time that
+   Windows user starts the voice-enabled UT4 client, chat audio and the
+   mic icon will work automatically with no further setup -- the signed
+   ticket is cached locally (Windows DPAPI, tied to that user account) and
+   refreshed by re-running voice_login.exe again after it expires.
+4. The GAME_EXCHANGE_CODE=... line it also prints is a separate, one-time
+   code for launching the actual game with that account; a launcher script
+   can pass it as -AUTH_TYPE=exchangecode, but this is unrelated to voice
+   chat and can be ignored if you always log into the game normally.
+
+Never send anyone the VIVOX_TICKET_KEY file, a player's UT4 password, or
+VPS/RDP credentials. VIVOX_TICKET_KEY is only ever needed on this one VPS.
