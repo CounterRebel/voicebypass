@@ -48,6 +48,17 @@ public:
 		return true;
 	}
 
+	// Presents a cached relay/ticket.h ticket (relay/ticket_store.h) for per-account
+	// authentication. Only meaningful against a relay built with ticket
+	// authentication enabled; a relay without it replies unknown_command, which
+	// is harmless and ignored like any other diagnostic reply. Not gated by
+	// pending_: unlike membership, authentication has no exclusive in-flight
+	// state and may be sent immediately after connecting, before any join.
+	bool send_ticket(const std::vector<std::uint8_t>& ticket, std::string& error) {
+		if (ticket.empty()) { error = "ticket must not be empty"; return false; }
+		return client_.enqueue(Frame{protocol::auth_ticket, ticket}, error);
+	}
+
 	bool leave(std::string& error) {
 		if (pending_) { error = "membership command already pending"; return false; }
 		if (channel_.empty()) { error = "session is not joined"; return false; }
@@ -90,7 +101,7 @@ public:
 		if (!client_.pop(frame)) return EventResult::empty;
 		SessionEvent result;
 		if (frame.type == protocol::reply) {
-			if (frame.payload.size() != 2 || frame.payload[1] > static_cast<std::uint8_t>(protocol::Status::unknown_command))
+			if (frame.payload.size() != 2 || frame.payload[1] > static_cast<std::uint8_t>(protocol::Status::unauthenticated))
 				return invalid(error, "invalid reply");
 			result.command = frame.payload[0];
 			result.status = static_cast<protocol::Status>(frame.payload[1]);
@@ -107,9 +118,11 @@ public:
 			} else if (result.command == protocol::audio) {
 				if (result.status == protocol::Status::ok) return invalid(error, "unexpected audio success reply");
 				if (result.status == protocol::Status::not_joined) channel_.clear();
-			} else if (result.command == protocol::set_color || result.command == protocol::set_name) {
-				// Name and color updates are fire-and-forget; accept replies from
-				// both new relays and older rolling-deployment versions.
+			} else if (result.command == protocol::set_color || result.command == protocol::set_name ||
+				result.command == protocol::auth_ticket) {
+				// Name/color updates and ticket authentication are fire-and-forget from
+				// the caller's perspective here; accept replies from both new relays
+				// and older rolling-deployment versions.
 			} else return invalid(error, "unexpected reply command");
 		} else if (frame.type == protocol::audio_delivery) {
 			if (frame.payload.size() <= protocol::sender_id_size || frame.payload.size() > Routing::max_payload_length)

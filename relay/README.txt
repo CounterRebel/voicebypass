@@ -97,9 +97,19 @@ session.h builds an experimental protocol session on that transport. Join and
 leave are asynchronous: only their successful replies update channel(), and
 one membership command may be pending at a time. A failed channel change
 preserves the previous channel. Audio sending is blocked during membership
-changes; successful audio sends have no acknowledgement. next_event returns
-reply events (including asynchronous audio errors), audio events with a
-server-assigned sender ID and opaque bytes, or sender_departed events. Process
+changes; successful audio sends have no acknowledgement. send_ticket presents
+a relay/ticket.h-encoded ticket (see ticket_store.h for the local cache that
+usually supplies it); it is fire-and-forget like set_color/set_name, is not
+gated by a pending membership command, and works unchanged whether or not the
+connected relay has ticket authentication enabled -- a relay without it just
+replies unknown_command, which is ignored like any other diagnostic reply.
+next_event returns reply events (including asynchronous audio errors and
+auth_ticket replies), audio events with a server-assigned sender ID and
+opaque bytes, or sender_departed events. A reply's status may be the new
+unauthenticated (7) value from an authenticated relay; for join/leave it is
+handled exactly like any other non-ok status (the previous channel is
+preserved), and for auth_ticket it is passed straight through as the only
+way a caller observes whether a presented ticket was accepted. Process
 events in order and release that sender's decoder on departure. Clear all
 decoders when the local session changes channel, leaves, loses membership, or
 disconnects. In-flight audio may still arrive while a join or leave is pending;
@@ -111,6 +121,21 @@ transport failure or close, membership and pending state are discarded. The
 caller must serialize calls and handle timeouts, retries and all error events.
 Session traffic is authenticated and encrypted by Client; Session itself is
 not an audio codec. The separate audio\README.txt describes the codec path.
+
+ticket_store.h caches one encoded ticket (relay/ticket.h) at
+%LOCALAPPDATA%\UT4VoiceRelay\relay-ticket.bin, encrypted at rest with
+CurrentUser-scoped Windows DPAPI (CryptProtectData/CryptUnprotectData) so a
+ticket copied off the machine, or read by another Windows account on the
+same machine, cannot be decrypted. save/load/clear all accept an optional
+explicit path for testing; load fails closed (ticket file not found/
+CryptUnprotectData failed) rather than ever returning tampered or
+foreign-user bytes. This header only protects a ticket at rest between runs;
+it has no opinion on how a ticket was obtained -- that is the separate
+ticket-issuing service's job. Link Crypt32.lib when using this header.
+stub_sdk/audio_bridge.h loads a cached ticket and calls send_ticket right
+after reaching the connected state and before join, best-effort: a missing
+or unloadable cache simply means nothing is sent, and the connection attempt
+is not affected either way.
 
 Build from the workspace root in an x64 MSVC developer command prompt:
 
@@ -149,7 +174,9 @@ Run the isolated tests from an x64 MSVC developer command prompt:
   relay\ticket_test.exe
   cl /nologo /W4 /WX /EHsc /std:c++17 relay\protocol_auth_test.cpp /Fe:relay\protocol_auth_test.exe /Fo:relay\protocol_auth_test.obj
   relay\protocol_auth_test.exe
+  cl /nologo /W4 /WX /EHsc /std:c++17 relay\ticket_store_test.cpp /Fe:relay\ticket_store_test.exe /Fo:relay\ticket_store_test.obj
+  relay\ticket_store_test.exe
 
-The stub_sdk CMake build also registers all four of these tests with CTest
+The stub_sdk CMake build also registers all five of these tests with CTest
 (vivox_secure_transport_test, vivox_secure_integration_test, vivox_ticket_test,
-vivox_protocol_auth_test).
+vivox_protocol_auth_test, vivox_ticket_store_test).

@@ -18,6 +18,7 @@
 #include "..\audio\capture.h"
 #include "..\audio\receiver.h"
 #include "..\relay\session.h"
+#include "..\relay\ticket_store.h"
 
 #include <algorithm>
 #include <atomic>
@@ -206,6 +207,7 @@ private:
 		std::uint64_t samplesCaptured = 0;
 		std::uint64_t packetsSent = 0;
 		bool loggedFirstPacket = false;
+		bool loggedTicketSend = false;
 		bool speaking = false;
 		unsigned int quietCaptureEvents = 0;
 		constexpr double speakingThreshold = 0.015;
@@ -260,6 +262,23 @@ private:
 				if (connected && session.connection_state() != voice_relay::Client::State::connected) {
 					connected = false;
 					connectError = "connect: did not reach connected state";
+				}
+			}
+			if (connected) {
+				// A cached per-account ticket (relay/ticket_store.h) is optional:
+				// a relay built without ticket authentication ignores it (see
+				// protocol.h's auth_required_ gate), and a missing/expired local
+				// cache simply means nothing is sent here -- this never blocks
+				// or fails the connection attempt.
+				std::vector<std::uint8_t> ticket;
+				std::string ticketError;
+				if (voice_relay::TicketStore::load(ticket, ticketError) &&
+					!session.send_ticket(ticket, connectError)) {
+					if (log_hook) log_hook(("audio-bridge: ticket send failed: " + connectError).c_str());
+					connectError.clear();
+				} else if (log_hook && !loggedTicketSend && !ticket.empty()) {
+					log_hook("audio-bridge: presented cached per-account relay ticket");
+					loggedTicketSend = true;
 				}
 			}
 			if (connected && !session.join(channel_, connectError)) connected = false;

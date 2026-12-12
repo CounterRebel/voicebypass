@@ -168,9 +168,11 @@ void test_joined_reply_status(std::uint8_t command, p::Status status, bool expec
 	SessionEvent join_event;
 	ok = ok && wait_one_event(join_event) == Session::EventResult::event &&
 		reply(join_event, p::join, p::Status::ok) && session.channel() == "red" && !session.command_pending();
-	// Establish the pending-leave state only when testing a leave reply; audio replies are
-	// accepted regardless of pending_ (session.h has no pending_ check on that branch).
+	// Establish pending membership state only when testing a join or leave reply; audio and
+	// auth_ticket replies are accepted regardless of pending_ (session.h has no pending_ check
+	// on those branches).
 	if (ok && command == p::leave) ok = session.leave(error);
+	else if (ok && command == p::join) ok = session.join("blue", error);
 	ok = ok && send_frame(Frame{p::reply, {command, static_cast<std::uint8_t>(status)}});
 	SessionEvent event;
 	Session::EventResult result = ok ? wait_one_event(event) : Session::EventResult::empty;
@@ -235,7 +237,7 @@ int main() {
 		"audio can precede a pending join reply and decodes big-endian sender");
 	test_peer_frame(Frame{p::reply, {p::join, 0}}, false, false, "unsolicited membership reply rejected");
 	test_peer_frame(Frame{p::reply, {p::leave, 0}}, true, false, "mismatched membership reply rejected");
-	test_peer_frame(Frame{p::reply, {p::join, 7}}, true, false, "unknown status rejected");
+	test_peer_frame(Frame{p::reply, {p::join, 8}}, true, false, "status past unauthenticated is rejected");
 	test_peer_frame(Frame{p::reply, {p::join}}, true, false, "short reply rejected");
 	test_peer_frame(Frame{p::reply, {p::audio, 0}}, false, false, "unexpected audio success reply rejected");
 	test_peer_frame(Frame{p::audio_delivery, {0, 0, 0, 0, 0, 0, 0, 0, 1}}, false, false, "zero sender rejected");
@@ -249,6 +251,14 @@ int main() {
 		"audio reply with not_joined status is accepted and clears membership");
 	test_joined_reply_status(p::leave, p::Status::not_joined, true,
 		"leave reply with not_joined status while pending is accepted and clears membership");
+	test_joined_reply_status(p::join, p::Status::unauthenticated, false,
+		"pending join reply with unauthenticated status is accepted and preserves current channel");
+	test_joined_reply_status(p::leave, p::Status::unauthenticated, false,
+		"pending leave reply with unauthenticated status is accepted and preserves current channel");
+	test_joined_reply_status(p::auth_ticket, p::Status::ok, false,
+		"auth_ticket reply is accepted as a fire-and-forget event without affecting membership");
+	test_joined_reply_status(p::auth_ticket, p::Status::unauthenticated, false,
+		"auth_ticket failure reply is accepted as a fire-and-forget event without affecting membership");
 	if (failures && !error.empty()) std::fprintf(stderr, "last error: %s\n", error.c_str());
 	return failures ? 1 : 0;
 }
