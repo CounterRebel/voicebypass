@@ -31,35 +31,37 @@ from players' PCs.
 	 so they survive a VPS reboot, just like the relay does
 5. At the end, the installer prints a line such as:
 
-	 Public endpoint: https://203-0-113-5.sslip.io/enroll
+	 Public endpoint: https://45-66-136-15.sslip.io/enroll
 
-   and a setx command such as:
-
-	 setx VIVOX_TICKET_HOST 203-0-113-5.sslip.io
+   This will read https://45-66-136-15.sslip.io/enroll when run on this
+   project's existing relay VPS (45.66.136.15), which matches the default
+   already baked into voice_login.exe and the GUI installer -- no setx
+   command is needed on player PCs for this deployment. If you ever install
+   ticket_service on a different VPS, rebuild voice_login.exe and the GUI
+   installer with the new sslip.io host (or use setx VIVOX_TICKET_HOST
+   <host> as a per-machine override without rebuilding).
 
 6. In the Contabo control panel, also allow inbound TCP 443 if a cloud
    firewall is enabled for the VPS (same caveat as the relay's TCP 52020).
 
 PLAYER SETUP (one time per player, per PC):
-1. Copy tools/voice_login.exe to the player's PC (anywhere, e.g. next to
-   the UT4 shortcut).
-2. Run, once, as that Windows user:
-
-	 setx VIVOX_TICKET_HOST <the sslip.io host the installer printed>
-	 voice_login.exe
-
-   Enter the player's own UT4 account username and password when asked.
-   Nothing is shown on screen while typing the password, and it is never
-   written to disk or logged anywhere.
+1. Use the UT4VoiceClient-GUI installer package (dist/UT4VoiceClient-GUI),
+   which already has this deployment's ticket-service host baked in. Players
+   only extract the package, accept the disclaimer, click Install, then
+   Set Up Account -- no address needs to be typed.
+2. In the masked setup window, enter the player's own UT4 account username
+   and password. Nothing is shown on screen while typing the password, and
+   it is never written to disk or logged anywhere.
 3. On success it prints VOICE_LOGIN_OK. From then on, every time that
    Windows user starts the voice-enabled UT4 client, chat audio and the
    mic icon will work automatically with no further setup -- the signed
    ticket is cached locally (Windows DPAPI, tied to that user account) and
-   refreshed by re-running voice_login.exe again after it expires.
-4. The GAME_EXCHANGE_CODE=... line it also prints is a separate, one-time
-   code for launching the actual game with that account; a launcher script
-   can pass it as -AUTH_TYPE=exchangecode, but this is unrelated to voice
-   chat and can be ignored if you always log into the game normally.
+   refreshed by re-running account setup again after it expires (the
+   desktop shortcut "UT4 Voice Account Setup" does this).
+4. The GAME_EXCHANGE_CODE=... line voice_login.exe also prints is a separate,
+   one-time code for launching the actual game with that account; a launcher
+   script can pass it as -AUTH_TYPE=exchangecode, but this is unrelated to
+   voice chat and can be ignored if you always log into the game normally.
 
 Never send anyone the VIVOX_TICKET_KEY file, a player's UT4 password, or
 VPS/RDP credentials. VIVOX_TICKET_KEY is only ever needed on this one VPS.

@@ -5,18 +5,13 @@ current Windows user. It does not install or modify the UT4 game files.
 
 1. Extract the complete UT4VoiceClient-GUI folder.
 2. Double-click UT4VoiceClient-GUI-Installer.exe.
-3. Enter the HTTPS host printed by the ticket-service installer, without
-   https:// or /enroll. Example:
-
-	  203-0-113-5.sslip.io
-
-4. Read the disclaimer in the installer and tick the agreement box.
-5. Click Install, then click Set Up Account.
-6. Enter the player's UT4 username and password in the masked console window.
+3. Read the disclaimer in the installer and tick the agreement box.
+4. Click Install, then click Set Up Account.
+5. Enter the player's UT4 username and password in the masked console window.
    The installer itself never handles the password. voice_login.exe sends the
    login to the UT4 master service and uses a one-time exchange code to obtain
-   the voice ticket from the configured ticket service.
-7. On success, launch UT4 normally through the existing voice-enabled setup.
+   the voice ticket from this project's own ticket service.
+6. On success, launch UT4 normally through the existing voice-enabled setup.
    A desktop shortcut named "UT4 Voice Account Setup" is also created so the
    account setup can be repeated after the ticket expires.
 
@@ -24,5 +19,5 @@ The installer extracts the UT4 game icon from the local UT4 executable when
 available. It is unofficial community software and is not affiliated with or
 endorsed by Epic Games, Unreal Tournament, or Vivox.
 
-Only install this package if you trust the ticket-service operator and the
-relay server. Review the disclaimer shown in the GUI before accepting.
+Only install this package if you trust this software and its operator. Review
+the disclaimer shown in the GUI before accepting.

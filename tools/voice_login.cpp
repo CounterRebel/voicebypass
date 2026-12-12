@@ -27,9 +27,11 @@
 //   cl /nologo /EHsc /std:c++17 voice_login.cpp ws2_32.lib winhttp.lib crypt32.lib /Fe:voice_login.exe
 //
 // Run with:
-//   set VIVOX_TICKET_HOST=<host where ticket_service is reachable>   (required)
-//   set VIVOX_TICKET_PORT=443                                        (optional, default 443)
 //   voice_login.exe
+//
+// VIVOX_TICKET_HOST defaults to this deployment's ticket_service (see
+// kDefaultTicketHost below). Set the VIVOX_TICKET_HOST/VIVOX_TICKET_PORT
+// environment variables only to override it (e.g. for a second server).
 //
 // winsock2.h must come before anything that pulls in windows.h (winhttp
 // headers), same reason as ticket_service/main.cpp.
@@ -47,6 +49,13 @@
 #include <string>
 
 namespace {
+
+// This project's own deployed ticket_service (Contabo VPS running
+// ticket_service.exe behind Caddy's automatic HTTPS, using the free sslip.io
+// wildcard-DNS service so a real certificate can be issued without owning a
+// domain). Update this and rebuild if the ticket service ever moves to a
+// different VPS/IP, same as RELAY_HOST in src\client_installer.cpp.
+constexpr const char* kDefaultTicketHost = "45-66-136-15.sslip.io";
 
 std::wstring widen(const std::string& text) { return ticket_service::widen_utf8(text); }
 
@@ -141,13 +150,7 @@ bool enroll_ticket(const std::wstring& ticket_host, unsigned short ticket_port, 
 } // namespace
 
 int main() {
-	// VIVOX_TICKET_HOST has no safe default: it names this project's own
-	// deployment of ticket_service, which varies per server operator.
-	std::string ticket_host_utf8 = env_or("VIVOX_TICKET_HOST", std::string());
-	if (ticket_host_utf8.empty()) {
-		std::fprintf(stderr, "voice_login: VIVOX_TICKET_HOST is not set (host where ticket_service is reachable)\n");
-		return 2;
-	}
+	std::string ticket_host_utf8 = env_or("VIVOX_TICKET_HOST", kDefaultTicketHost);
 	std::wstring ticket_host = widen(ticket_host_utf8);
 	unsigned short ticket_port = env_port_or("VIVOX_TICKET_PORT", 443);
 	std::wstring master_host = widen(env_or("VIVOX_MASTER_HOST", "master-ut4.timiimit.com"));

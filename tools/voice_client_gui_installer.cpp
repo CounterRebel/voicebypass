@@ -17,7 +17,14 @@
 #pragma comment(lib, "advapi32.lib")
 
 namespace {
-constexpr int kHostEdit = 1001;
+
+// This project's own deployed ticket_service (Contabo VPS running
+// ticket_service.exe behind Caddy's automatic HTTPS, using the free sslip.io
+// wildcard-DNS service so a real certificate can be issued without owning a
+// domain). Update this and rebuild if the ticket service ever moves to a
+// different VPS/IP, same as RELAY_HOST in src\client_installer.cpp.
+constexpr const wchar_t* kDefaultTicketHost = L"45-66-136-15.sslip.io";
+
 constexpr int kAcceptCheck = 1002;
 constexpr int kInstallButton = 1003;
 constexpr int kCancelButton = 1004;
@@ -26,7 +33,6 @@ constexpr int kStatusLabel = 1006;
 constexpr int kDisclaimerBox = 1007;
 constexpr int kIconStatic = 1008;
 
-HWND g_host_edit = nullptr;
 HWND g_accept_check = nullptr;
 HWND g_install_button = nullptr;
 HWND g_cancel_button = nullptr;
@@ -89,19 +95,6 @@ bool set_user_environment(const wchar_t* name, const std::wstring& value) {
 	return true;
 }
 
-bool get_host(std::wstring& host) {
-	int length = GetWindowTextLengthW(g_host_edit);
-	if (length <= 0 || length > 255) return false;
-	std::vector<wchar_t> buffer(static_cast<size_t>(length) + 1);
-	GetWindowTextW(g_host_edit, buffer.data(), static_cast<int>(buffer.size()));
-	host.assign(buffer.data());
-	while (!host.empty() && (host.back() == L' ' || host.back() == L'\t')) host.pop_back();
-	while (!host.empty() && (host.front() == L' ' || host.front() == L'\t')) host.erase(host.begin());
-	if (host.empty()) return false;
-	if (host.find_first_of(L"/\\\r\n") != std::wstring::npos) return false;
-	return true;
-}
-
 void set_status(const wchar_t* text) {
 	SetWindowTextW(g_status_label, text);
 }
@@ -153,14 +146,10 @@ void create_shortcut(const std::wstring& shortcut_path, const std::wstring& targ
 
 void install(HWND window) {
 	if (SendMessageW(g_accept_check, BM_GETCHECK, 0, 0) != BST_CHECKED) {
-		show_error(window, L"Please read and accept the disclaimer before installing.");
+		show_error(window, L"Please read and agree to the disclaimer before installing.");
 		return;
 	}
-	std::wstring host;
-	if (!get_host(host)) {
-		show_error(window, L"Enter the HTTPS host printed by the ticket-service installer.\n\nExample: 203-0-113-5.sslip.io");
-		return;
-	}
+	std::wstring host = kDefaultTicketHost;
 
 	std::wstring source = module_directory() + L"\\voice_login.exe";
 	if (GetFileAttributesW(source.c_str()) == INVALID_FILE_ATTRIBUTES) {
@@ -233,33 +222,26 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 		SendMessageW(title, WM_SETFONT, reinterpret_cast<WPARAM>(g_title_font), TRUE);
 		add_control(L"STATIC", L"Automatic voice chat account setup", WS_CHILD | WS_VISIBLE,
 			103, 62, 400, 24, window, 0);
-		add_control(L"STATIC", L"Ticket-service HTTPS host:", WS_CHILD | WS_VISIBLE,
-			24, 98, 220, 24, window, 0);
-		g_host_edit = add_control(L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
-			24, 124, 480, 28, window, kHostEdit);
-		SendMessageW(g_host_edit, EM_SETLIMITTEXT, 255, 0);
-		add_control(L"STATIC", L"Use the host printed by the VPS ticket-service installer (without https://).", WS_CHILD | WS_VISIBLE,
-			24, 156, 480, 22, window, 0);
 		add_control(L"STATIC", L"Disclaimer and important information", WS_CHILD | WS_VISIBLE,
-			24, 190, 480, 24, window, 0);
+			24, 100, 480, 24, window, 0);
 		g_disclaimer_box = add_control(L"EDIT",
 			L"This is unofficial community software and is not affiliated with or endorsed by Epic Games, Unreal Tournament, or Vivox.\r\n\r\n"
-			L"The installer configures the automatic voice-chat helper for this Windows user. You are responsible for confirming that you trust the ticket-service operator and the server address you enter.\r\n\r\n"
+			L"The installer configures the automatic voice-chat helper for this Windows user, connecting it to this project's own ticket service. You are responsible for confirming that you trust this software and its operator before installing it.\r\n\r\n"
 			L"The installer does not collect your UT4 password. When you choose account setup, voice_login.exe sends your login to the UT4 master service and sends a one-time exchange code to the ticket service so it can issue your voice ticket. The password is masked, kept in memory only, and is not written by this installer.\r\n\r\n"
 			L"Voice chat may transmit audio and account identifiers over the configured relay. Do not use this software if you do not agree to that arrangement. Review the project source and service operator's policies before proceeding.",
 			WS_CHILD | WS_VISIBLE | WS_BORDER | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL,
-			24, 218, 480, 158, window, kDisclaimerBox);
+			24, 128, 480, 198, window, kDisclaimerBox);
 		SendMessageW(g_disclaimer_box, EM_SETSEL, 0, 0);
 		g_accept_check = add_control(L"BUTTON", L"I have read and agree to the disclaimer above.", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-			24, 386, 480, 28, window, kAcceptCheck);
+			24, 336, 480, 28, window, kAcceptCheck);
 		g_install_button = add_control(L"BUTTON", L"Install", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-			270, 430, 110, 34, window, kInstallButton);
+			270, 380, 110, 34, window, kInstallButton);
 		g_launch_button = add_control(L"BUTTON", L"Set Up Account", WS_CHILD | WS_VISIBLE | WS_DISABLED,
-			390, 430, 114, 34, window, kLaunchButton);
+			390, 380, 114, 34, window, kLaunchButton);
 		g_cancel_button = add_control(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE,
-			150, 430, 100, 34, window, kCancelButton);
-		g_status_label = add_control(L"STATIC", L"Enter the service host, accept the disclaimer, and click Install.", WS_CHILD | WS_VISIBLE,
-			24, 474, 480, 28, window, kStatusLabel);
+			150, 380, 100, 34, window, kCancelButton);
+		g_status_label = add_control(L"STATIC", L"Accept the disclaimer and click Install.", WS_CHILD | WS_VISIBLE,
+			24, 424, 480, 28, window, kStatusLabel);
 		return 0;
 	}
 	case WM_COMMAND:
@@ -298,7 +280,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
 
 	HWND window = CreateWindowExW(WS_EX_APPWINDOW, window_class.lpszClassName,
 		L"UT4 Voice Client Installer", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-		CW_USEDEFAULT, CW_USEDEFAULT, 550, 555, nullptr, nullptr, instance, nullptr);
+		CW_USEDEFAULT, CW_USEDEFAULT, 550, 505, nullptr, nullptr, instance, nullptr);
 	if (!window) return 1;
 	ShowWindow(window, show_command);
 	UpdateWindow(window);
