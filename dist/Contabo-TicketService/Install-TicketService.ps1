@@ -122,6 +122,13 @@ $firewallRuleName = 'UT4 Voice Ticket Service HTTPS 443'
 Get-NetFirewallRule -DisplayName $firewallRuleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 New-NetFirewallRule -DisplayName $firewallRuleName -Direction Inbound -Action Allow -Protocol TCP -LocalPort 443 -Profile Any | Out-Null
 
+# Caddy's automatic certificate issuance and renewal defaults to the ACME
+# HTTP-01 challenge over port 80 (falling back to TLS-ALPN-01 on 443 alone is
+# possible but less reliable for long-term renewal), so open 80 too.
+$httpFirewallRuleName = 'UT4 Voice Ticket Service ACME HTTP 80'
+Get-NetFirewallRule -DisplayName $httpFirewallRuleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+New-NetFirewallRule -DisplayName $httpFirewallRuleName -Direction Inbound -Action Allow -Protocol TCP -LocalPort 80 -Profile Any | Out-Null
+
 Write-Host ''
 Write-Host 'Waiting for Caddy to obtain a certificate and start listening on 443...' -ForegroundColor Cyan
 $httpsUp = $false
@@ -154,5 +161,6 @@ Write-Host "  setx VIVOX_TICKET_HOST $sslipHost"
 Write-Host '(VIVOX_TICKET_PORT defaults to 443, so it does not need to be set.)'
 Write-Host ''
 Write-Host 'If this VPS has a Contabo cloud firewall assigned (separate from Windows' -ForegroundColor Yellow
-Write-Host 'Firewall), also add an Accept rule there for TCP 443, or players will not' -ForegroundColor Yellow
-Write-Host 'be able to reach this endpoint even though everything above succeeded.' -ForegroundColor Yellow
+Write-Host 'Firewall), also add Accept rules there for TCP 443 and TCP 80, or players' -ForegroundColor Yellow
+Write-Host 'will not be able to reach this endpoint even though everything above' -ForegroundColor Yellow
+Write-Host 'succeeded, and certificate renewal may fail later.' -ForegroundColor Yellow

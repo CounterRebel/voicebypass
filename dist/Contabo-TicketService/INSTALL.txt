@@ -26,7 +26,9 @@ from players' PCs.
 	 to automatically obtain a real, publicly-trusted HTTPS certificate
 	 for this VPS's own public IP address, using the free sslip.io
 	 wildcard-DNS service -- no domain purchase or DNS setup needed
-   - open Windows Firewall for inbound TCP 443 (HTTPS) only
+   - open Windows Firewall for inbound TCP 443 (HTTPS) and TCP 80 (needed
+     only for Caddy's automatic certificate issuance/renewal, not for
+     players -- the ticket service itself is only ever reached over 443)
    - register both ticket_service and Caddy as automatic startup tasks,
 	 so they survive a VPS reboot, just like the relay does
 5. At the end, the installer prints a line such as:
@@ -41,8 +43,10 @@ from players' PCs.
    installer with the new sslip.io host (or use setx VIVOX_TICKET_HOST
    <host> as a per-machine override without rebuilding).
 
-6. In the Contabo control panel, also allow inbound TCP 443 if a cloud
-   firewall is enabled for the VPS (same caveat as the relay's TCP 52020).
+6. In the Contabo control panel, also allow inbound TCP 443 and TCP 80 if a
+   cloud firewall is enabled for the VPS (same caveat as the relay's
+   TCP 52020). TCP 80 is only used for Caddy's certificate issuance and
+   renewal, never for serving player traffic.
 
 PLAYER SETUP (one time per player, per PC):
 1. Use the UT4VoiceClient-GUI installer package (dist/UT4VoiceClient-GUI),
