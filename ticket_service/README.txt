@@ -17,12 +17,15 @@ It exposes exactly one endpoint:
 
 How a ticket gets issued, end to end
 -------------------------------------
-1. The player is already logged into UT4 (OnlineSubsystemMcp's existing
-   session). Something inside the game process calls the game's own,
-   already-compiled FOnlineIdentityMcp::GenerateExchangeCode() and gets
-   back a one-time exchange code -- the same mechanism the game already
-   uses for dedicated-server launches. The player's password is never
-   touched by anything in this project.
+1. The player runs tools\voice_login.exe once. It performs the exact same
+   public grant_type=password handshake UT4's own in-game login screen
+   already performs directly against UT4MasterServer (this is documented
+   in UT4MasterServer's own SessionController as how the login screen
+   works when you start the game without a launcher), then mints two
+   separate one-time exchange codes from the resulting session -- exchange
+   codes are single-use, so one code enrolls the ticket and the other is
+   left for the game itself. voice_login.exe never writes the password to
+   disk or to any log; it is held in memory only for the one login call.
 2. That code is POSTed to this service's /enroll endpoint.
 3. This service redeems the code with the UT4MasterServer itself
    (POST /account/api/oauth/token, grant_type=exchange_code), using the
@@ -95,6 +98,10 @@ enroll.h               Core, network-free logic: exchange code in, signed
 					   ticket out, or a clear failure reason.
 config.h               Loads VIVOX_TICKET_KEY and the other settings above
 					   from the environment.
+winhttp_request.h      Shared, free-function WinHTTP request helper (TLS
+					   GET/POST, url_encode, widen_utf8) used by both
+					   winhttp_master_client.h and tools\voice_login.cpp,
+					   so the two don't each reimplement WinHTTP plumbing.
 main.cpp                Minimal blocking Winsock HTTP server wiring the
 					   above together; not part of voicebypass.vcxproj's
 					   build (same convention as relay/server.cpp -- built
@@ -104,12 +111,30 @@ text_util_test.cpp, enroll_test.cpp
 					   in voicebypass.vcxproj as None items for IDE
 					   navigation only.
 
-Not yet implemented
---------------------
-The game-side half of this flow (calling/hooking FOnlineIdentityMcp::
-GenerateExchangeCode from inside the plugin, and a WinHTTP client in the
-plugin that POSTs the resulting code to this service and saves the
-returned ticket via relay/ticket_store.h) does not exist yet. This service
-can already be exercised directly, e.g. with a code obtained via the
-existing in-game "-AUTH_TYPE=exchangecode" launch flow, while that
-automation is built.
+The game-side (really: player-side) half of this flow
+-------------------------------------------------------
+tools\voice_login.cpp is a standalone CLI tool (built the same way as this
+service -- see its header comment for the exact cl.exe command) that a
+player runs once:
+
+	set VIVOX_TICKET_HOST=<host where this service is reachable>
+	set VIVOX_TICKET_PORT=443          (optional, default 443)
+	voice_login.exe
+
+It prompts for the player's UT4 username and password (password input is
+not echoed to the console), logs in, enrolls a ticket with this service,
+and saves it via relay/ticket_store.h -- the same local, DPAPI-encrypted
+cache stub_sdk/audio_bridge.h already auto-loads on every connection
+attempt. No other change is required: once the ticket file exists, the
+voice client picks it up automatically the next time it connects, with no
+relaunch of UT4 required if it's already running and reconnecting on its
+own. There is deliberately no in-process hook into the game and no change
+to UT4MasterServer -- this tool only ever calls the same public endpoints
+the game's own login screen already calls.
+
+voice_login.exe also prints the game's own, still-unused, second exchange
+code as "GAME_EXCHANGE_CODE=..." on success, for anyone who wants to also
+launch UT4 itself via the documented
+"-AUTH_LOGIN=unused -AUTH_PASSWORD=<code> -AUTH_TYPE=exchangecode" flow
+instead of the game's own in-game login dialog; this is optional and not
+required for ticket enrollment to work.

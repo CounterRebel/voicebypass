@@ -64,6 +64,7 @@
     <None Include="src\installer_client.cpp" />
     <None Include="src\local_team_state_test.cpp" />
     <None Include="tools\dump_inspect.cpp" />
+    <None Include="tools\voice_login.cpp" />
     <!-- Standalone unit/integration tests built and run through their own CMake
          projects (audio\CMakeLists.txt, stub_sdk\CMakeLists.txt), not this legacy
          proxy DLL project. Kept as None items for IDE navigation only. -->
@@ -161,6 +162,7 @@
     <ClInclude Include="ticket_service\master_client.h" />
     <ClInclude Include="ticket_service\text_util.h" />
     <ClInclude Include="ticket_service\winhttp_master_client.h" />
+    <ClInclude Include="ticket_service\winhttp_request.h" />
   </ItemGroup>
   <PropertyGroup>
     <LocalDebuggerCommand>C:\Program Files\UnrealTournament\Engine\Binaries\Win64\UE4-Win64-Shipping.exe</LocalDebuggerCommand>
