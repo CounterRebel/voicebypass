@@ -1,0 +1,18 @@
+UT4 VOICE CLIENT DISCLAIMER
+
+This is unofficial community software and is not affiliated with or endorsed
+by Epic Games, Unreal Tournament, or Vivox.
+
+The installer configures the automatic voice-chat helper for this Windows
+user. You are responsible for confirming that you trust the ticket-service
+operator and the server address you enter.
+
+The installer does not collect your UT4 password. When account setup is
+started, voice_login.exe sends the login to the UT4 master service and sends a
+one-time exchange code to the configured ticket service so it can issue a
+voice ticket. The password is masked, kept in memory only, and is not written
+by this installer.
+
+Voice chat may transmit audio and account identifiers over the configured
+relay. Do not use this software if you do not agree to that arrangement.
+Review the project source and service operator's policies before proceeding.

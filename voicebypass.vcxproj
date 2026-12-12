@@ -65,6 +65,7 @@
     <None Include="src\installer_client.cpp" />
     <None Include="src\local_team_state_test.cpp" />
     <None Include="tools\dump_inspect.cpp" />
+    <None Include="tools\voice_client_gui_installer.cpp" />
     <None Include="tools\voice_login.cpp" />
     <!-- Standalone unit/integration tests built and run through their own CMake
          projects (audio\CMakeLists.txt, stub_sdk\CMakeLists.txt), not this legacy
@@ -117,6 +118,8 @@
     <Text Include="build-status.txt" />
     <Text Include="dist\Contabo-Relay\INSTALL.txt" />
     <Text Include="dist\Contabo-TicketService\INSTALL.txt" />
+    <Text Include="dist\UT4VoiceClient-GUI\DISCLAIMER.txt" />
+    <Text Include="dist\UT4VoiceClient-GUI\INSTALL.txt" />
     <Text Include="dist\UT4-Voice-Client-v29\README.txt" />
     <Text Include="dist\UT4-Voice-Client-v30\README.txt" />
     <Text Include="dist\UT4VoiceClient\INSTALL.txt" />
