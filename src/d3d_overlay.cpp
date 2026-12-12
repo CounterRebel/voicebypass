@@ -147,6 +147,7 @@ bool TryReadLocalTeam(void* playerState, std::uint8_t* team, LONG* color) {
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
 		VB_LOG("[overlay] local team state read faulted code=0x%08lX state=%p",
 			static_cast<unsigned long>(GetExceptionCode()), playerState);
+		g_localTeamState.invalidate(playerState);
 		return false;
 	}
 }
@@ -157,6 +158,14 @@ void RefreshLocalTeam(void* playerState) {
 	if (!TryReadLocalTeam(playerState, &team, &color) || !EnsureMicMapping()) return;
 	const LONGLONG updated = InterlockedCompareExchange64(&g_micState->localTeamUpdatedTick, 0, 0);
 	const LONG previous = g_micState->speakers[0].color;
+	// UT4 briefly exposes Team=255 while a player is being removed and
+	// re-created during a team switch. Do not replace a valid assignment with
+	// that transient value; the next real team callback will publish the new
+	// route without risking a stale or empty voice team.
+	if (color == vb_mic_overlay::color_unknown && updated != 0) {
+		VB_LOG("[overlay] ignoring transient unknown local team team=%u", static_cast<unsigned>(team));
+		return;
+	}
 	if (previous != color || updated == 0) {
 		PublishLocalTeam(color);
 		VB_LOG("[overlay] local team assignment team=%u color=%ld", static_cast<unsigned>(team), color);

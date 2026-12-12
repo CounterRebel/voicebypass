@@ -6,15 +6,29 @@ No relay key or server address is entered by players; successful HTTPS
 account enrollment saves the transport credential and ticket using DPAPI.
 
 1. Extract the complete UT4VoiceClient-GUI folder.
-2. Run UT4VoiceClient-GUI-Installer.exe as administrator using your own
-   Windows account. Select the game folder if UT4 is not at the default path.
+2. Double-click UT4VoiceClient-GUI-Installer.exe. Windows automatically shows
+   the normal administrator permission prompt; approve it with administrator
+   credentials. Per-user files, settings, account setup, and DPAPI credentials
+   remain tied to the signed-in desktop user even if another administrator
+   approves the prompt.
 3. Read the disclaimer in the installer and tick the agreement box.
-4. Click Install, then click Set Up Account.
+4. Click Install. The folder picker always appears: choose the UT4 installation
+   folder that directly contains both Engine and UnrealTournament. The installer
+   rejects any other folder before changing game files. Then click Set Up Account.
 5. Enter the player's UT4 username and password in the masked console window.
-   The installer itself never handles the password. voice_login.exe sends the
-   login to the UT4 master service and uses a one-time exchange code to obtain
-   the voice ticket from this project's own ticket service.
-6. On success, launch UT4 normally through the existing voice-enabled setup.
+   Usernames may contain spaces and letters from any language; account input is
+   read as Unicode and transmitted as UTF-8 without changing those characters.
+   If the master service rejects the credentials, the player gets up to three
+   attempts to correct the username or password. The installer itself never
+   handles the password. voice_login.exe sends the login to the UT4 master
+   service and uses a one-time exchange code to obtain the voice ticket from
+   this project's own ticket service.
+6. Wait for the installer to report "Account added and credentials verified
+   successfully." It reports success only after voice_login.exe exits normally
+   and both newly written DPAPI-protected credentials decrypt for this Windows
+   user with the expected ticket and relay-key sizes. Click OK; the installer
+   then closes automatically.
+7. On success, launch UT4 normally through the existing voice-enabled setup.
    A desktop shortcut named "UT4 Voice Account Setup" is also created so the
    account setup can be repeated after the ticket expires.
 

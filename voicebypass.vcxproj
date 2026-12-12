@@ -172,6 +172,12 @@
     <ClInclude Include="ticket_service\winhttp_master_client.h" />
     <ClInclude Include="ticket_service\winhttp_request.h" />
   </ItemGroup>
+  <ItemGroup>
+    <Manifest Include="tools\voice_client_gui_installer.manifest" />
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="tools\voice_client_gui_installer_manifest.rc" />
+  </ItemGroup>
   <PropertyGroup>
     <LocalDebuggerCommand>C:\Program Files\UnrealTournament\Engine\Binaries\Win64\UE4-Win64-Shipping.exe</LocalDebuggerCommand>
     <LocalDebuggerCommandArguments>"C:\Program Files\UnrealTournament\UnrealTournament\UnrealTournament.uproject" 34.174.27.240:8000 -log -nosplash</LocalDebuggerCommandArguments>

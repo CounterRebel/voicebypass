@@ -21,12 +21,13 @@ How a ticket gets issued, end to end
    public grant_type=password handshake UT4's own in-game login screen
    already performs directly against UT4MasterServer (this is documented
    in UT4MasterServer's own SessionController as how the login screen
-   works when you start the game without a launcher), then mints two
-   separate one-time exchange codes from the resulting session -- exchange
-   codes are single-use, so one code enrolls the ticket and the other is
-   left for the game itself. voice_login.exe never writes the password to
-   disk or to any log; it is held in memory only for the one login call.
-2. That code is POSTed to this service's /enroll endpoint.
+   works when you start the game without a launcher), then mints an enrollment
+   exchange code. voice_login.exe never writes the password to disk or to any
+   log; it is held in memory only for the one login call.
+2. That code is POSTed to this service's /enroll endpoint before any second
+   code is created. UT4MasterServer allows only one active exchange code for
+   an account/client, so creating the game code first would invalidate the
+   enrollment code.
 3. This service redeems the code with the UT4MasterServer itself
    (POST /account/api/oauth/token, grant_type=exchange_code), using the
    same public client_id/secret every installed UT4 client already uses.
@@ -37,9 +38,9 @@ How a ticket gets issued, end to end
 5. This service signs a Ticket (relay/ticket.h) naming that account_id
    and an expiry, using VIVOX_TICKET_KEY. Only the issuer and verifying relay
    hold this key; it must never reach game clients.
-6. The encoded ticket is returned to the caller, which is expected to
-   cache it via relay/ticket_store.h and send it to the relay with
-   Session::send_ticket() right after connecting.
+6. The encoded ticket is returned to the caller. Only after enrollment has
+   consumed that code does voice_login.exe mint the separate game exchange
+   code, then cache the ticket via relay/ticket_store.h for the relay.
 
 Why this is safe
 -----------------

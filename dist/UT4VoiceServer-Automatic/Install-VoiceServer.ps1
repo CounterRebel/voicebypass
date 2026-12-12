@@ -70,19 +70,19 @@ $root = Split-Path -Parent $PSCommandPath
 $data = Join-Path $env:ProgramData 'UT4VoiceServer'
 if ($Mode -eq 'tls') {
 	$env:XDG_DATA_HOME = $data
-	& "$root\caddy.exe" run --config "$root\Caddyfile" --adapter caddyfile *>> "$data\caddy.log"
+	$process = Start-Process -FilePath "$root\caddy.exe" -ArgumentList @('run','--config',('"{0}"' -f "$root\Caddyfile"),'--adapter','caddyfile') -RedirectStandardOutput "$data\caddy-output.log" -RedirectStandardError "$data\caddy.log" -NoNewWindow -Wait -PassThru
 } else {
 	$env:VIVOX_RELAY_KEY = ([IO.File]::ReadAllText("$data\relay-key.txt")).Trim()
 	$env:VIVOX_TICKET_KEY = ([IO.File]::ReadAllText("$data\ticket-key.txt")).Trim()
 	if ($Mode -eq 'relay') {
-		& "$root\relay_server.exe" 52020 0.0.0.0 *>> "$data\relay.log"
+		$process = Start-Process -FilePath "$root\relay_server.exe" -ArgumentList @('52020','0.0.0.0') -RedirectStandardOutput "$data\relay.log" -RedirectStandardError "$data\relay-error.log" -NoNewWindow -Wait -PassThru
 	} else {
 		$env:TICKET_SERVICE_BIND_ADDRESS = '127.0.0.1'
 		$env:TICKET_SERVICE_PORT = '8743'
-		& "$root\ticket_service.exe" *>> "$data\ticket_service.log"
+		$process = Start-Process -FilePath "$root\ticket_service.exe" -RedirectStandardOutput "$data\ticket_service.log" -RedirectStandardError "$data\ticket_service-error.log" -NoNewWindow -Wait -PassThru
 	}
 }
-exit $LASTEXITCODE
+exit $process.ExitCode
 '@
 [IO.File]::WriteAllText((Join-Path $root 'Start-VoiceServer.ps1'),$launcher)
 foreach ($port in @(443,52020)) {

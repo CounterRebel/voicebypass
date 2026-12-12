@@ -1,5 +1,6 @@
 #pragma once
-#include <atomic>
+#include <mutex>
+#include <unordered_map>
 
 namespace voicebypass {
 
@@ -7,36 +8,45 @@ class LocalTeamState {
 public:
 	bool observe(void* playerState, void* owningPlayer) {
 		if (!playerState || !owningPlayer) return false;
-		void* localPlayer = localPlayer_.load();
-		if (!localPlayer) {
-			candidateState_.store(nullptr);
-			candidatePlayer_.store(owningPlayer);
-			candidateState_.store(playerState);
+		std::lock_guard<std::mutex> guard(lock_);
+		if (!localPlayer_) {
+			candidates_[owningPlayer] = playerState;
 			return false;
 		}
-		if (owningPlayer != localPlayer) return false;
-		localState_.store(playerState);
+		if (owningPlayer != localPlayer_) return false;
+		localState_ = playerState;
+		candidates_.erase(owningPlayer);
 		return true;
 	}
 
 	void identify_local_player(void* localPlayer) {
-		if (localPlayer_.exchange(localPlayer) != localPlayer)
-			localState_.store(nullptr);
+		std::lock_guard<std::mutex> guard(lock_);
+		if (localPlayer_ != localPlayer) localState_ = nullptr;
+		localPlayer_ = localPlayer;
+	}
+
+	void invalidate(void* playerState) {
+		if (!playerState) return;
+		std::lock_guard<std::mutex> guard(lock_);
+		if (localState_ == playerState) localState_ = nullptr;
+		for (auto it = candidates_.begin(); it != candidates_.end(); ) {
+			if (it->second == playerState) it = candidates_.erase(it);
+			else ++it;
+		}
 	}
 
 	void* state_to_retry() const {
-		if (void* localState = localState_.load()) return localState;
-		void* candidateState = candidateState_.load();
-		void* candidatePlayer = candidatePlayer_.load();
-		if (candidateState != candidateState_.load()) return nullptr;
-		return candidatePlayer == localPlayer_.load() ? candidateState : nullptr;
+		std::lock_guard<std::mutex> guard(lock_);
+		if (localState_ || !localPlayer_) return nullptr;
+		auto candidate = candidates_.find(localPlayer_);
+		return candidate == candidates_.end() ? nullptr : candidate->second;
 	}
 
 private:
-	std::atomic<void*> localPlayer_{nullptr};
-	std::atomic<void*> localState_{nullptr};
-	std::atomic<void*> candidatePlayer_{nullptr};
-	std::atomic<void*> candidateState_{nullptr};
+	mutable std::mutex lock_;
+	void* localPlayer_ = nullptr;
+	void* localState_ = nullptr;
+	std::unordered_map<void*, void*> candidates_;
 };
 
 } // namespace voicebypass

@@ -5,15 +5,15 @@
 // grant_type=password (see UT4MasterServer's SessionController -- this is
 // documented as "the way UT's login screen works when you start the game
 // without launcher"). This tool performs that exact same public handshake
-// once, from outside the game, then mints TWO separate one-time exchange
-// codes from the resulting session (exchange codes are single-use, so the
-// same one cannot both enroll a ticket AND be handed to the game):
+// once, from outside the game, then uses two separate one-time exchange codes.
+// UT4MasterServer permits only one active exchange code per account/client, so
+// the enrollment code must be redeemed before the game code is created:
 //
 //   1. password login -> access_token            (never stored)
 //   2. access_token -> exchange_code #1 (enroll)  -> POST to ticket_service
 //      -> signed relay ticket -> relay/ticket_store.h (DPAPI, this user only)
-//   3. access_token -> exchange_code #2 (game)    -> printed so the launcher
-//      script can pass it to UnrealTournament.exe as
+//   3. after enrollment, access_token -> exchange_code #2 (game), printed so
+//      the launcher script can pass it to UnrealTournament.exe as
 //      -AUTH_LOGIN=unused -AUTH_PASSWORD=<code> -AUTH_TYPE=exchangecode
 //
 // The password itself is only ever held in memory and is never written to
@@ -41,13 +41,13 @@
 #include "../ticket_service/winhttp_request.h"
 #include "../relay/ticket_store.h"
 #include "../relay/ticket.h"
-#include <conio.h>
 #include <windows.h>
 #include <winhttp.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
-#include <iostream>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -76,24 +76,84 @@ unsigned short env_port_or(const char* name, unsigned short fallback) {
 	return static_cast<unsigned short>(value);
 }
 
-// Reads a line from the console without echoing it, so the password never
-// appears on screen or in any terminal scrollback/log capture.
-std::string read_password() {
-	std::string password;
-	for (;;) {
-		int ch = _getch();
-		if (ch == '\r' || ch == '\n') break;
-		if (ch == '\b' || ch == 127) { // backspace
-			if (!password.empty()) password.pop_back();
-			continue;
-		}
-		if (ch == 3) { // Ctrl+C
-			std::exit(130);
-		}
-		password.push_back(static_cast<char>(ch));
+bool read_console_line(bool echo, std::wstring& value, std::string& error) {
+	HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+	DWORD original_mode = 0;
+	if (input == INVALID_HANDLE_VALUE || !GetConsoleMode(input, &original_mode)) {
+		error = "account setup requires a Windows console";
+		return false;
 	}
-	std::putchar('\n');
-	return password;
+	DWORD input_mode = original_mode | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT;
+	if (echo) input_mode |= ENABLE_ECHO_INPUT;
+	else input_mode &= ~ENABLE_ECHO_INPUT;
+	if (!SetConsoleMode(input, input_mode)) {
+		error = "could not configure secure console input";
+		return false;
+	}
+
+	std::vector<wchar_t> buffer(4096);
+	auto wipe_buffer = [&]() {
+		if (!echo) SecureZeroMemory(buffer.data(), buffer.size() * sizeof(wchar_t));
+	};
+	DWORD characters_read = 0;
+	BOOL read_ok = ReadConsoleW(input, buffer.data(), static_cast<DWORD>(buffer.size() - 1),
+		&characters_read, nullptr);
+	DWORD read_error = read_ok ? ERROR_SUCCESS : GetLastError();
+	SetConsoleMode(input, original_mode);
+	if (!echo) {
+		DWORD written = 0;
+		WriteConsoleW(GetStdHandle(STD_OUTPUT_HANDLE), L"\r\n", 2, &written, nullptr);
+	}
+	if (!read_ok) {
+		wipe_buffer();
+		error = "could not read Unicode console input: " + std::to_string(read_error);
+		return false;
+	}
+	bool complete_line = characters_read > 0 &&
+		(buffer[characters_read - 1] == L'\n' || buffer[characters_read - 1] == L'\r');
+	if (!complete_line && characters_read == buffer.size() - 1) {
+		wipe_buffer();
+		error = "account input is too long";
+		return false;
+	}
+	while (characters_read > 0 &&
+		(buffer[characters_read - 1] == L'\n' || buffer[characters_read - 1] == L'\r')) {
+		--characters_read;
+	}
+	value.assign(buffer.data(), characters_read);
+	wipe_buffer();
+	return true;
+}
+
+bool utf8_from_wide(const std::wstring& text, std::string& utf8, std::string& error) {
+	if (text.empty()) {
+		utf8.clear();
+		return true;
+	}
+	int length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(),
+		static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+	if (length <= 0) {
+		error = "account input contains invalid Unicode";
+		return false;
+	}
+	utf8.resize(static_cast<size_t>(length));
+	if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()),
+		utf8.data(), length, nullptr, nullptr) != length) {
+		error = "could not convert account input to UTF-8";
+		utf8.clear();
+		return false;
+	}
+	return true;
+}
+
+void wipe(std::wstring& text) {
+	if (!text.empty()) SecureZeroMemory(text.data(), text.size() * sizeof(wchar_t));
+	text.clear();
+}
+
+void wipe(std::string& text) {
+	if (!text.empty()) SecureZeroMemory(text.data(), text.size());
+	text.clear();
 }
 
 bool password_login(const std::wstring& master_host, const std::string& basic_auth, const std::string& username,
@@ -154,9 +214,23 @@ bool enroll_ticket(const std::wstring& ticket_host, unsigned short ticket_port, 
 	return true;
 }
 
-} // namespace
+// Keeps the console open with a visible message until the user presses a
+// key, so the GUI installer's CREATE_NEW_CONSOLE window doesn't vanish the
+// instant this process exits -- without this, any error printed just above
+// would never be readable.
+void pause_before_exit() {
+	std::printf("\nPress Enter to close this window...");
+	std::fflush(stdout);
+	HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+	DWORD mode = 0;
+	if (input != INVALID_HANDLE_VALUE && GetConsoleMode(input, &mode)) {
+		wchar_t discard[256]{};
+		DWORD read = 0;
+		ReadConsoleW(input, discard, ARRAYSIZE(discard) - 1, &read, nullptr);
+	}
+}
 
-int main() {
+int run() {
 	std::string ticket_host_utf8 = env_or("VIVOX_TICKET_HOST", kDefaultTicketHost);
 	std::wstring ticket_host = widen(ticket_host_utf8);
 	unsigned short ticket_port = env_port_or("VIVOX_TICKET_PORT", 443);
@@ -165,45 +239,104 @@ int main() {
 		"Basic MzRhMDJjZjhmNDQxNGUyOWIxNTkyMTg3NmRhMzZmOWE6ZGFhZmJjY2M3Mzc3NDUwMzlkZmZlNTNkOTRmYzc2Y2Y=");
 
 	std::printf("UT4 account login (used once to set up automatic voice chat auth)\n");
-	std::printf("Username: ");
-	std::string username;
-	std::getline(std::cin, username);
-	std::printf("Password: ");
-	std::string password = read_password();
-
+	constexpr int max_login_attempts = 3;
 	std::string access_token, error;
-	bool ok = password_login(master_host, basic_auth, username, password, access_token, error);
-	// Wipe the password from memory as soon as we're done with it.
-	std::fill(password.begin(), password.end(), '\0');
-	password.clear();
-	if (!ok) {
-		std::fprintf(stderr, "voice_login: login failed: %s\n", error.c_str());
+	bool authenticated = false;
+	for (int attempt = 1; attempt <= max_login_attempts; ++attempt) {
+		std::printf("Username: ");
+		std::fflush(stdout);
+		std::wstring username_wide;
+		std::wstring password_wide;
+		std::string username;
+		std::string password;
+		error.clear();
+		if (!read_console_line(true, username_wide, error) || !utf8_from_wide(username_wide, username, error)) {
+			std::fprintf(stderr, "voice_login: could not read username: %s\n", error.c_str());
+			return 1;
+		}
+		std::printf("Password: ");
+		std::fflush(stdout);
+		if (!read_console_line(false, password_wide, error) || !utf8_from_wide(password_wide, password, error)) {
+			wipe(password_wide);
+			wipe(password);
+			std::fprintf(stderr, "voice_login: could not read password: %s\n", error.c_str());
+			return 1;
+		}
+		wipe(password_wide);
+
+		authenticated = password_login(master_host, basic_auth, username, password, access_token, error);
+		wipe(password);
+		if (authenticated) break;
+		wipe(access_token);
+		// The master server's OAuth token endpoint rejects bad credentials with
+		// any 4xx status (commonly 400 invalid_grant, sometimes 401) -- not
+		// just 401. Only retry on those; a 5xx or transport-level failure
+		// (network down, DNS failure, etc.) won't be fixed by trying again
+		// with a different password, so fail immediately in that case.
+		if (error.rfind("server returned HTTP 4", 0) != 0) {
+			std::fprintf(stderr, "voice_login: login failed: %s\n", error.c_str());
+			return 1;
+		}
+		int remaining = max_login_attempts - attempt;
+		if (remaining > 0) {
+			std::fprintf(stderr, "Login rejected. Check the username and password. %d attempt%s remaining.\n\n",
+				remaining, remaining == 1 ? "" : "s");
+		}
+	}
+	if (!authenticated) {
+		std::fprintf(stderr, "voice_login: login failed after %d attempts: %s\n", max_login_attempts, error.c_str());
 		return 1;
 	}
 
-	std::string enroll_code, game_code;
-	if (!mint_exchange_code(master_host, access_token, enroll_code, error) ||
-		!mint_exchange_code(master_host, access_token, game_code, error)) {
-		std::fprintf(stderr, "voice_login: could not obtain an exchange code: %s\n", error.c_str());
+	std::string enroll_code;
+	if (!mint_exchange_code(master_host, access_token, enroll_code, error)) {
+		wipe(access_token);
+		std::fprintf(stderr, "voice_login: could not obtain the enrollment exchange code: %s\n", error.c_str());
 		return 1;
 	}
-	access_token.clear();
 
 	std::vector<std::uint8_t> ticket_bytes;
 	voice_relay::secure::Key relay_key{};
 	if (!enroll_ticket(ticket_host, ticket_port, enroll_code, ticket_bytes, relay_key, error)) {
+		wipe(access_token);
+		SecureZeroMemory(relay_key.data(), relay_key.size());
 		std::fprintf(stderr, "voice_login: ticket enrollment failed: %s\n", error.c_str());
 		return 1;
 	}
+
+	std::string game_code;
+	if (!mint_exchange_code(master_host, access_token, game_code, error)) {
+		wipe(access_token);
+		SecureZeroMemory(relay_key.data(), relay_key.size());
+		std::fprintf(stderr, "voice_login: could not obtain the game exchange code: %s\n", error.c_str());
+		return 1;
+	}
+	wipe(access_token);
 	const std::string key_path = voice_relay::secure::enrolled_key_path();
-	if (key_path.empty() || !voice_relay::TicketStore::save(
-		std::vector<std::uint8_t>(relay_key.begin(), relay_key.end()), error, key_path)) {
+	std::vector<std::uint8_t> relay_key_bytes(relay_key.begin(), relay_key.end());
+	bool key_saved = !key_path.empty() && voice_relay::TicketStore::save(relay_key_bytes, error, key_path);
+	SecureZeroMemory(relay_key.data(), relay_key.size());
+	SecureZeroMemory(relay_key_bytes.data(), relay_key_bytes.size());
+	if (!key_saved) {
 		std::fprintf(stderr, "voice_login: could not save automatic relay credentials: %s\n", error.c_str());
 		return 1;
 	}
-	SecureZeroMemory(relay_key.data(), relay_key.size());
 	if (!voice_relay::TicketStore::save(ticket_bytes, error)) {
 		std::fprintf(stderr, "voice_login: could not save ticket: %s\n", error.c_str());
+		return 1;
+	}
+
+	std::vector<std::uint8_t> verified_key;
+	std::vector<std::uint8_t> verified_ticket;
+	bool verified = voice_relay::TicketStore::load(verified_key, error, key_path) &&
+		verified_key.size() == voice_relay::secure::Key{}.size() &&
+		voice_relay::TicketStore::load(verified_ticket, error) &&
+		verified_ticket.size() == voice_relay::Ticket::encoded_size;
+	if (!verified_key.empty()) SecureZeroMemory(verified_key.data(), verified_key.size());
+	if (!verified_ticket.empty()) SecureZeroMemory(verified_ticket.data(), verified_ticket.size());
+	if (!verified) {
+		if (error.empty()) error = "cached credentials have unexpected sizes";
+		std::fprintf(stderr, "voice_login: saved credentials could not be verified: %s\n", error.c_str());
 		return 1;
 	}
 
@@ -212,4 +345,12 @@ int main() {
 	std::printf("VOICE_LOGIN_OK\n");
 	std::printf("GAME_EXCHANGE_CODE=%s\n", game_code.c_str());
 	return 0;
+}
+
+} // namespace
+
+int main() {
+	int exit_code = run();
+	pause_before_exit();
+	return exit_code;
 }

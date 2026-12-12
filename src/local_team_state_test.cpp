@@ -16,6 +16,8 @@ int main() {
 
 	check(!state.observe(&firstPlayerState, &localPlayer),
 		"team callback waits when local player is not identified yet");
+	check(!state.observe(&replacementPlayerState, &remotePlayer),
+		"remote callback is retained separately before local player discovery");
 	check(state.state_to_retry() == nullptr,
 		"candidate is not trusted before local player discovery");
 	state.identify_local_player(&localPlayer);
@@ -23,16 +25,16 @@ int main() {
 		"candidate is retained after local player discovery");
 	check(state.observe(state.state_to_retry(), &localPlayer),
 		"retained candidate is promoted on retry");
-	check(state.state_to_retry() == &firstPlayerState,
-		"promoted local player state remains available each frame");
+	check(state.state_to_retry() == nullptr,
+		"promoted local player state is not retried after discovery");
 	check(state.observe(&replacementPlayerState, &localPlayer),
 		"replacement local player state is accepted");
-	check(state.state_to_retry() == &replacementPlayerState,
-		"replacement local player state becomes current");
+	check(state.state_to_retry() == nullptr,
+		"replacement local player state is accepted without becoming a retry candidate");
 	check(!state.observe(&firstPlayerState, &remotePlayer),
 		"state owned by another player is rejected");
-	check(state.state_to_retry() == &replacementPlayerState,
-		"rejected remote state does not replace the local state");
+	check(state.state_to_retry() == nullptr,
+		"rejected remote state does not create a retry candidate");
 
 	return failures ? 1 : 0;
 }

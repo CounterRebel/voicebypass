@@ -5,6 +5,8 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <commctrl.h>
+#include <sddl.h>
+#include <userenv.h>
 #include <string>
 #include <vector>
 #include <fstream>
@@ -15,6 +17,7 @@
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "userenv.lib")
 
 namespace {
 
@@ -32,6 +35,7 @@ constexpr int kLaunchButton = 1005;
 constexpr int kStatusLabel = 1006;
 constexpr int kDisclaimerBox = 1007;
 constexpr int kIconStatic = 1008;
+constexpr UINT_PTR kLoginPollTimer = 1;
 
 HWND g_accept_check = nullptr;
 HWND g_install_button = nullptr;
@@ -42,6 +46,10 @@ HWND g_disclaimer_box = nullptr;
 HFONT g_font = nullptr;
 HFONT g_title_font = nullptr;
 HICON g_ut4_icon = nullptr;
+HANDLE g_interactive_user_token = nullptr;
+HANDLE g_login_process = nullptr;
+FILETIME g_login_started_at{};
+std::wstring g_user_local_app_data;
 std::wstring g_install_dir;
 std::wstring g_login_path;
 
@@ -54,20 +62,68 @@ std::wstring module_directory() {
 	return slash == std::wstring::npos ? L"." : result.substr(0, slash);
 }
 
-std::wstring local_app_data() {
-	wchar_t path[MAX_PATH]{};
-	if (SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, path) != S_OK) {
-		return {};
-	}
-	return path;
+std::wstring known_folder(REFKNOWNFOLDERID folder_id, HANDLE token) {
+	PWSTR path = nullptr;
+	if (FAILED(SHGetKnownFolderPath(folder_id, KF_FLAG_DEFAULT, token, &path))) return {};
+	std::wstring result(path);
+	CoTaskMemFree(path);
+	return result;
 }
 
-std::wstring desktop_directory() {
-	wchar_t path[MAX_PATH]{};
-	if (SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, SHGFP_TYPE_CURRENT, path) != S_OK) {
-		return {};
+bool initialize_interactive_user(std::wstring& error) {
+	HWND shell = GetShellWindow();
+	if (!shell) {
+		error = L"Windows could not identify the signed-in desktop user.";
+		return false;
 	}
-	return path;
+	DWORD process_id = 0;
+	GetWindowThreadProcessId(shell, &process_id);
+	HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process_id);
+	if (!process) {
+		error = L"Windows could not open the signed-in user's desktop process.";
+		return false;
+	}
+	HANDLE token = nullptr;
+	bool opened = OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE, &token) != FALSE;
+	CloseHandle(process);
+	if (!opened) {
+		error = L"Windows could not read the signed-in user's security token.";
+		return false;
+	}
+	DWORD access = TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY |
+		TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID;
+	bool duplicated = DuplicateTokenEx(token, access, nullptr, SecurityImpersonation,
+		TokenPrimary, &g_interactive_user_token) != FALSE;
+	CloseHandle(token);
+	if (!duplicated) {
+		error = L"Windows could not create a launch token for the signed-in user.";
+		return false;
+	}
+	g_user_local_app_data = known_folder(FOLDERID_LocalAppData, g_interactive_user_token);
+	if (g_user_local_app_data.empty()) {
+		CloseHandle(g_interactive_user_token);
+		g_interactive_user_token = nullptr;
+		error = L"Windows could not locate the signed-in user's LocalAppData folder.";
+		return false;
+	}
+	return true;
+}
+
+bool is_new_nonempty_file(const std::wstring& path) {
+	WIN32_FILE_ATTRIBUTE_DATA attributes{};
+	if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attributes) ||
+		CompareFileTime(&attributes.ftLastWriteTime, &g_login_started_at) < 0) {
+		return false;
+	}
+	ULARGE_INTEGER size{};
+	size.HighPart = attributes.nFileSizeHigh;
+	size.LowPart = attributes.nFileSizeLow;
+	return size.QuadPart > 0 && size.QuadPart <= 1024 * 1024;
+}
+
+bool account_credentials_verified() {
+	const std::wstring ticket = g_user_local_app_data + L"\\UT4VoiceRelay\\relay-ticket.bin";
+	return is_new_nonempty_file(ticket) && is_new_nonempty_file(ticket + L".transport-key");
 }
 
 bool ensure_directory(const std::wstring& path) {
@@ -79,11 +135,48 @@ bool copy_file(const std::wstring& source, const std::wstring& destination) {
 	return CopyFileW(source.c_str(), destination.c_str(), FALSE) != FALSE;
 }
 
-bool set_user_environment(const wchar_t* name, const std::wstring& value) {
+std::wstring current_user_sid() {
+	DWORD bytes = 0;
+	GetTokenInformation(g_interactive_user_token, TokenUser, nullptr, 0, &bytes);
+	if (bytes == 0) return {};
+	std::vector<BYTE> token_user(bytes);
+	if (!GetTokenInformation(g_interactive_user_token, TokenUser, token_user.data(), bytes, &bytes)) return {};
+	LPWSTR sid_text = nullptr;
+	if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(token_user.data())->User.Sid, &sid_text)) return {};
+	std::wstring sid(sid_text);
+	LocalFree(sid_text);
+	return sid;
+}
+
+bool read_user_environment(const wchar_t* name, std::wstring& value) {
+	std::wstring sid = current_user_sid();
+	if (sid.empty()) return false;
+	std::wstring key_path = sid + L"\\Environment";
 	HKEY key = nullptr;
-	if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Environment", 0, KEY_SET_VALUE, &key) != ERROR_SUCCESS) {
-		return false;
-	}
+	if (RegOpenKeyExW(HKEY_USERS, key_path.c_str(), 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) return false;
+	DWORD type = 0;
+	DWORD bytes = 0;
+	LONG query = RegQueryValueExW(key, name, nullptr, &type, nullptr, &bytes);
+	RegCloseKey(key);
+	if (query != ERROR_SUCCESS || type != REG_SZ || bytes == 0) return false;
+	std::vector<wchar_t> buffer((bytes / sizeof(wchar_t)) + 1);
+	key = nullptr;
+	if (RegOpenKeyExW(HKEY_USERS, key_path.c_str(), 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) return false;
+	query = RegQueryValueExW(key, name, nullptr, &type,
+		reinterpret_cast<LPBYTE>(buffer.data()), &bytes);
+	RegCloseKey(key);
+	if (query != ERROR_SUCCESS) return false;
+	value.assign(buffer.data(), buffer.size());
+	if (!value.empty() && value.back() == L'\0') value.pop_back();
+	return true;
+}
+
+bool set_user_environment(const wchar_t* name, const std::wstring& value) {
+	std::wstring sid = current_user_sid();
+	if (sid.empty()) return false;
+	std::wstring key_path = sid + L"\\Environment";
+	HKEY key = nullptr;
+	if (RegOpenKeyExW(HKEY_USERS, key_path.c_str(), 0, KEY_SET_VALUE, &key) != ERROR_SUCCESS) return false;
 	LONG result = RegSetValueExW(key, name, 0, REG_SZ,
 		reinterpret_cast<const BYTE*>(value.c_str()),
 		static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t)));
@@ -91,7 +184,6 @@ bool set_user_environment(const wchar_t* name, const std::wstring& value) {
 	if (result != ERROR_SUCCESS) return false;
 	SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0,
 		reinterpret_cast<LPARAM>(L"Environment"), SMTO_ABORTIFHUNG, 5000, nullptr);
-	SetEnvironmentVariableW(name, value.c_str());
 	return true;
 }
 
@@ -105,6 +197,15 @@ void show_error(HWND owner, const wchar_t* text) {
 
 void show_info(HWND owner, const wchar_t* text) {
 	MessageBoxW(owner, text, L"UT4 Voice Client Installer", MB_OK | MB_ICONINFORMATION);
+}
+
+bool is_directory(const std::wstring& path) {
+	DWORD attributes = GetFileAttributesW(path.c_str());
+	return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+bool is_valid_ut4_root(const std::wstring& root) {
+	return is_directory(root + L"\\Engine") && is_directory(root + L"\\UnrealTournament");
 }
 
 HICON find_ut4_icon() {
@@ -145,25 +246,33 @@ void create_shortcut(const std::wstring& shortcut_path, const std::wstring& targ
 }
 
 bool install_game_files(HWND window) {
-	wchar_t program_files[MAX_PATH]{};
-	if (SHGetFolderPathW(nullptr, CSIDL_PROGRAM_FILES, nullptr, SHGFP_TYPE_CURRENT, program_files) != S_OK) {
-		show_error(window, L"Could not locate Program Files.");
-		return false;
-	}
-	const std::wstring suffix = L"\\UnrealTournament\\Plugins\\NotForLicensees\\Vivox\\Binaries\\Win64\\vivoxsdk_x64.dll";
-	std::wstring root = std::wstring(program_files) + L"\\UnrealTournament";
-	if (GetFileAttributesW((root + suffix).c_str()) == INVALID_FILE_ATTRIBUTES) {
+	std::wstring root = known_folder(FOLDERID_ProgramFiles, g_interactive_user_token) + L"\\UnrealTournament";
+	if (!is_valid_ut4_root(root)) {
+		set_status(L"Choose the UT4 installation folder...");
 		BROWSEINFOW browse{};
 		browse.hwndOwner = window;
-		browse.lpszTitle = L"Select the UT4 install folder containing Engine and UnrealTournament";
+		browse.lpszTitle = L"Choose the UT4 folder that contains Engine and UnrealTournament";
 		browse.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
 		PIDLIST_ABSOLUTE folder = SHBrowseForFolderW(&browse);
 		wchar_t path[MAX_PATH]{};
 		bool selected = folder && SHGetPathFromIDListW(folder, path);
-		CoTaskMemFree(folder);
-		if (!selected) { show_error(window, L"A UT4 install folder is required. Installation cancelled."); return false; }
+		if (folder) CoTaskMemFree(folder);
+		if (!selected) {
+			set_status(L"Installation cancelled: a UT4 folder is required.");
+			show_error(window, L"You must choose the UT4 installation folder. No game files were changed.");
+			return false;
+		}
 		root = path;
 	}
+
+	if (!is_valid_ut4_root(root)) {
+		set_status(L"Installation cancelled: the selected folder is not a UT4 installation.");
+		show_error(window, L"The selected folder is not valid. Choose the UT4 installation folder that directly contains both the Engine and UnrealTournament folders.");
+		return false;
+	}
+
+	set_status(L"Installing into the selected UT4 folder...");
+	const std::wstring suffix = L"\\UnrealTournament\\Plugins\\NotForLicensees\\Vivox\\Binaries\\Win64\\vivoxsdk_x64.dll";
 	for (const auto& file : std::vector<std::pair<std::wstring, std::wstring>>{
 		{L"vivoxsdk_x64.dll", root + suffix},
 		{L"version.dll", root + L"\\Engine\\Binaries\\Win64\\version.dll"}}) {
@@ -188,20 +297,26 @@ void install(HWND window) {
 		show_error(window, L"Please read and agree to the disclaimer before installing.");
 		return;
 	}
-	std::wstring host = kDefaultTicketHost;
+	std::wstring ticket_host = kDefaultTicketHost;
+	std::wstring ticket_port = L"443";
+	std::wstring relay_host = L"45.66.136.15";
+	std::wstring relay_port = L"52020";
+	std::wstring existing_ticket_host;
+	std::wstring existing_ticket_port;
+	std::wstring existing_relay_host;
+	std::wstring existing_relay_port;
+	if (read_user_environment(L"VIVOX_TICKET_HOST", existing_ticket_host) && !existing_ticket_host.empty()) ticket_host = existing_ticket_host;
+	if (read_user_environment(L"VIVOX_TICKET_PORT", existing_ticket_port) && !existing_ticket_port.empty()) ticket_port = existing_ticket_port;
+	if (read_user_environment(L"VIVOX_RELAY_HOST", existing_relay_host) && !existing_relay_host.empty()) relay_host = existing_relay_host;
+	if (read_user_environment(L"VIVOX_RELAY_PORT", existing_relay_port) && !existing_relay_port.empty()) relay_port = existing_relay_port;
 
 	std::wstring source = module_directory() + L"\\voice_login.exe";
 	if (GetFileAttributesW(source.c_str()) == INVALID_FILE_ATTRIBUTES) {
 		show_error(window, L"voice_login.exe is missing next to this installer. Extract the complete installer package and try again.");
 		return;
 	}
-	std::wstring app_data = local_app_data();
-	if (app_data.empty()) {
-		show_error(window, L"Windows could not locate your LocalAppData folder.");
-		return;
-	}
 	if (!install_game_files(window)) return;
-	g_install_dir = app_data + L"\\UT4VoiceClient";
+	g_install_dir = g_user_local_app_data + L"\\UT4VoiceClient";
 	g_login_path = g_install_dir + L"\\voice_login.exe";
 	set_status(L"Installing for this Windows user...");
 	EnableWindow(g_install_button, FALSE);
@@ -212,16 +327,16 @@ void install(HWND window) {
 		set_status(L"Installation failed.");
 		return;
 	}
-	if (!set_user_environment(L"VIVOX_TICKET_HOST", host) ||
-		!set_user_environment(L"VIVOX_TICKET_PORT", L"443") ||
-		!set_user_environment(L"VIVOX_RELAY_HOST", L"45.66.136.15") ||
-		!set_user_environment(L"VIVOX_RELAY_PORT", L"52020")) {
+	if (!set_user_environment(L"VIVOX_TICKET_HOST", ticket_host) ||
+		!set_user_environment(L"VIVOX_TICKET_PORT", ticket_port) ||
+		!set_user_environment(L"VIVOX_RELAY_HOST", relay_host) ||
+		!set_user_environment(L"VIVOX_RELAY_PORT", relay_port)) {
 		EnableWindow(g_install_button, TRUE);
 		show_error(window, L"The helper was copied, but Windows would not save the automatic voice service settings for your user.");
 		set_status(L"Installation incomplete.");
 		return;
 	}
-	std::wstring desktop = desktop_directory();
+	std::wstring desktop = known_folder(FOLDERID_Desktop, g_interactive_user_token);
 	if (!desktop.empty()) create_shortcut(desktop + L"\\UT4 Voice Account Setup.lnk", g_login_path);
 
 	set_status(L"Installation complete. You can now set up your UT4 account.");
@@ -231,14 +346,58 @@ void install(HWND window) {
 }
 
 void launch_account_setup(HWND window) {
+	if (g_login_process) return;
 	if (g_login_path.empty() || GetFileAttributesW(g_login_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
 		show_error(window, L"Install the voice client before starting account setup.");
 		return;
 	}
-	HINSTANCE result = ShellExecuteW(window, L"open", g_login_path.c_str(), nullptr, g_install_dir.c_str(), SW_SHOWNORMAL);
-	if (reinterpret_cast<INT_PTR>(result) <= 32) {
-		show_error(window, L"Windows could not start voice_login.exe.");
+	std::wstring command_line = L"\"" + g_login_path + L"\"";
+	std::vector<wchar_t> mutable_command(command_line.begin(), command_line.end());
+	mutable_command.push_back(L'\0');
+	STARTUPINFOW startup{sizeof(startup)};
+	PROCESS_INFORMATION process{};
+	LPVOID environment = nullptr;
+	if (!CreateEnvironmentBlock(&environment, g_interactive_user_token, FALSE)) {
+		show_error(window, L"Windows could not create the signed-in user's account-setup environment.");
+		return;
 	}
+	GetSystemTimeAsFileTime(&g_login_started_at);
+	BOOL launched = CreateProcessWithTokenW(g_interactive_user_token, LOGON_WITH_PROFILE,
+		g_login_path.c_str(), mutable_command.data(), CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT,
+		environment, g_install_dir.c_str(), &startup, &process);
+	DestroyEnvironmentBlock(environment);
+	if (!launched) {
+		show_error(window, L"Windows could not start voice_login.exe as the signed-in desktop user.");
+		return;
+	}
+	CloseHandle(process.hThread);
+	g_login_process = process.hProcess;
+	EnableWindow(g_launch_button, FALSE);
+	set_status(L"Account setup is running. Complete the login window...");
+	SetTimer(window, kLoginPollTimer, 250, nullptr);
+}
+
+void poll_account_setup(HWND window) {
+	if (!g_login_process) return;
+	DWORD exit_code = STILL_ACTIVE;
+	if (!GetExitCodeProcess(g_login_process, &exit_code) || exit_code == STILL_ACTIVE) return;
+	KillTimer(window, kLoginPollTimer);
+	CloseHandle(g_login_process);
+	g_login_process = nullptr;
+	EnableWindow(g_launch_button, TRUE);
+	if (exit_code != 0) {
+		set_status(L"Account setup failed. Correct the error shown in the login window and try again.");
+		show_error(window, L"The UT4 account was not added. Account setup reported an error. Review the login window, then click 'Set Up Account' to retry.");
+		return;
+	}
+	if (!account_credentials_verified()) {
+		set_status(L"Account setup could not be verified.");
+		show_error(window, L"Account setup returned success, but the new encrypted ticket and relay credential could not be verified for this Windows user. The account was not marked as added.");
+		return;
+	}
+	set_status(L"Account added and credentials verified successfully.");
+	show_info(window, L"UT4 account setup succeeded. The signed ticket and relay credential were newly saved and verified with Windows encryption for this user.");
+	DestroyWindow(window);
 }
 
 HWND add_control(const wchar_t* class_name, const wchar_t* text, DWORD style, int x, int y, int width, int height, HWND parent, int id) {
@@ -295,8 +454,14 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 		default: break;
 		}
 		break;
+	case WM_TIMER:
+		if (wparam == kLoginPollTimer) poll_account_setup(window);
+		return 0;
 	case WM_CLOSE: DestroyWindow(window); return 0;
 	case WM_DESTROY:
+		KillTimer(window, kLoginPollTimer);
+		if (g_login_process) CloseHandle(g_login_process);
+		if (g_interactive_user_token) CloseHandle(g_interactive_user_token);
 		if (g_ut4_icon) DestroyIcon(g_ut4_icon);
 		if (g_font) DeleteObject(g_font);
 		if (g_title_font) DeleteObject(g_title_font);
@@ -306,12 +471,51 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 	}
 	return DefWindowProcW(window, message, wparam, lparam);
 }
+
+bool is_running_as_administrator() {
+	SID_IDENTIFIER_AUTHORITY authority = SECURITY_NT_AUTHORITY;
+	PSID administrators = nullptr;
+	if (!AllocateAndInitializeSid(&authority, 2, SECURITY_BUILTIN_DOMAIN_RID,
+		DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &administrators)) {
+		return false;
+	}
+	BOOL is_member = FALSE;
+	BOOL checked = CheckTokenMembership(nullptr, administrators, &is_member);
+	FreeSid(administrators);
+	return checked && is_member;
+}
+
+bool relaunch_as_administrator() {
+	wchar_t executable[MAX_PATH]{};
+	DWORD length = GetModuleFileNameW(nullptr, executable, ARRAYSIZE(executable));
+	if (length == 0 || length >= ARRAYSIZE(executable)) return false;
+	SHELLEXECUTEINFOW launch{sizeof(launch)};
+	launch.lpVerb = L"runas";
+	launch.lpFile = executable;
+	launch.nShow = SW_SHOWNORMAL;
+	return ShellExecuteExW(&launch) != FALSE;
+}
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
+	if (!is_running_as_administrator()) {
+		if (!relaunch_as_administrator()) {
+			MessageBoxW(nullptr, L"Administrator permission is required to install files into the UT4 folder.",
+				L"UT4 Voice Client Installer", MB_OK | MB_ICONERROR);
+			return 1;
+		}
+		return 0;
+	}
+
 	INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_STANDARD_CLASSES};
 	InitCommonControlsEx(&controls);
 	CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+	std::wstring user_error;
+	if (!initialize_interactive_user(user_error)) {
+		MessageBoxW(nullptr, user_error.c_str(), L"UT4 Voice Client Installer", MB_OK | MB_ICONERROR);
+		CoUninitialize();
+		return 1;
+	}
 
 	WNDCLASSW window_class{};
 	window_class.lpfnWndProc = window_proc;
@@ -324,7 +528,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
 	HWND window = CreateWindowExW(WS_EX_APPWINDOW, window_class.lpszClassName,
 		L"UT4 Voice Client Installer", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
 		CW_USEDEFAULT, CW_USEDEFAULT, 550, 505, nullptr, nullptr, instance, nullptr);
-	if (!window) return 1;
+	if (!window) {
+		CloseHandle(g_interactive_user_token);
+		g_interactive_user_token = nullptr;
+		CoUninitialize();
+		return 1;
+	}
 	ShowWindow(window, show_command);
 	UpdateWindow(window);
 
