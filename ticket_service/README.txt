@@ -35,8 +35,8 @@ How a ticket gets issued, end to end
 4. This service calls GET /account/api/oauth/verify with the resulting
    access token to read back the verified account_id.
 5. This service signs a Ticket (relay/ticket.h) naming that account_id
-   and an expiry, using VIVOX_TICKET_KEY -- a secret that lives only here,
-   never in the relay and never in the game client/plugin.
+   and an expiry, using VIVOX_TICKET_KEY. Only the issuer and verifying relay
+   hold this key; it must never reach game clients.
 6. The encoded ticket is returned to the caller, which is expected to
    cache it via relay/ticket_store.h and send it to the relay with
    Session::send_ticket() right after connecting.
@@ -63,9 +63,8 @@ Build (same pattern as the rest of relay/, no CMake project yet):
 Run with these environment variables set:
 
 	VIVOX_TICKET_KEY        required. 64 hex characters (32 random bytes).
-							 Generate once, store only where this service
-							 runs. Never set this anywhere the relay or the
-							 game client can read it.
+							 Generate once; share only with the verifying relay.
+							 Never distribute this signing key to game clients.
 	MASTER_SERVER_HOST       optional. Default "master-ut4.timiimit.com" --
 							 this MUST be the real account/game API domain
 							 (check [OnlineSubsystemMcp.AccountServiceMcp]
@@ -138,3 +137,20 @@ launch UT4 itself via the documented
 "-AUTH_LOGIN=unused -AUTH_PASSWORD=<code> -AUTH_TYPE=exchangecode" flow
 instead of the game's own in-game login dialog; this is optional and not
 required for ticket enrollment to work.
+
+Automatic deployment
+--------------------
+Use dist\UT4VoiceServer-Automatic\Install-VoiceServer.ps1 on the existing
+VPS. This replaces the separate manual-key relay installation. It generates
+and preserves separate transport/signing keys, starts both services and
+Caddy, and verifies HTTPS using an expected 400 response to an empty request.
+Only inbound TCP 443 and 52020 are needed in the Contabo firewall; Caddy
+uses the TLS-ALPN challenge on 443, not the HTTP challenge on 80.
+When VIVOX_RELAY_KEY is configured, a successful /enroll response additionally
+contains relay_key (64 hex characters). It is returned only after master
+account verification, never on an error response. The updated voice_login
+requires it and saves it to a CurrentUser-DPAPI cache, not a plaintext key
+or user-entered environment variable. The updated SDK loads that cache;
+the relay additionally requires a valid signed ticket before channel join.
+Legacy deployments with no VIVOX_RELAY_KEY still issue ticket-only responses,
+but cannot be used with the new automatic client. Update both sides together.

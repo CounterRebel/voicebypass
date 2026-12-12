@@ -4,7 +4,7 @@
 // redeems the one-time exchange code against the unmodified UT4MasterServer,
 // learns the real account_id from it, and returns {"ticket":"<hex>"} signed
 // with VIVOX_TICKET_KEY (relay/ticket.h). It never asks for or sees a
-// player's password, and VIVOX_TICKET_KEY never leaves this process.
+// player's password. The signing key is shared only with the verifying relay.
 //
 // This listens in plaintext on a loopback address by default: run it behind
 // a TLS-terminating reverse proxy (the same way the relay itself should be
@@ -129,7 +129,12 @@ void handle_connection(SOCKET client, ticket_service::Config config) {
 	}
 
 	std::string ticket_hex = ticket_service::hex_encode(encoded_ticket.data(), encoded_ticket.size());
-	send_response(client, 200, "OK", ticket_service::json_object_single_field("ticket", ticket_hex));
+	std::string response = ticket_service::json_object_single_field("ticket", ticket_hex);
+	if (config.provision_relay_key) {
+		response.pop_back();
+		response += ",\"relay_key\":\"" + ticket_service::hex_encode(config.relay_key.data(), config.relay_key.size()) + "\"}";
+	}
+	send_response(client, 200, "OK", response);
 	closesocket(client);
 }
 

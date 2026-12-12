@@ -1,10 +1,13 @@
 UT4 VOICE CLIENT - GUI INSTALLER
 
-This package installs the automatic voice-account setup helper for the
-current Windows user. It does not install or modify the UT4 game files.
+This package installs account setup, the updated real-audio Vivox SDK and
+mic-overlay DLL. Close UT4 first. The VPS must use UT4VoiceServer-Automatic.
+No relay key or server address is entered by players; successful HTTPS
+account enrollment saves the transport credential and ticket using DPAPI.
 
 1. Extract the complete UT4VoiceClient-GUI folder.
-2. Double-click UT4VoiceClient-GUI-Installer.exe.
+2. Run UT4VoiceClient-GUI-Installer.exe as administrator using your own
+   Windows account. Select the game folder if UT4 is not at the default path.
 3. Read the disclaimer in the installer and tick the agreement box.
 4. Click Install, then click Set Up Account.
 5. Enter the player's UT4 username and password in the masked console window.

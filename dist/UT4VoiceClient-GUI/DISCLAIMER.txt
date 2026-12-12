@@ -6,7 +6,10 @@ by Epic Games, Unreal Tournament, or Vivox.
 The installer configures the automatic voice-chat helper for this Windows
 user, connecting it to this project's own ticket service. You are responsible
 for confirming that you trust this software and its operator before
-installing it.
+installing it. Installation replaces the game's Vivox SDK dependency and
+installs the mic-overlay DLL, preserving existing files as .original backups.
+Successful HTTPS account enrollment also provisions a transport credential
+and signed account ticket, protected on disk for this Windows user by DPAPI.
 
 The installer does not collect your UT4 password. When account setup is
 started, voice_login.exe sends the login to the UT4 master service and sends a

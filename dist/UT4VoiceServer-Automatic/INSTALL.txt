@@ -1,0 +1,39 @@
+UT4 VOICE SERVER - AUTOMATIC DEPLOYMENT
+
+Use this package INSTEAD OF Contabo-Relay or Contabo-TicketService.
+Install on the existing VPS, 45.66.136.15. No key entry is requested.
+
+1. Extract this complete folder on the VPS Desktop.
+2. Open PowerShell as Administrator. Paste this ONE line:
+
+Set-ExecutionPolicy -Scope Process Bypass -Force; & "$env:USERPROFILE\Desktop\UT4VoiceServer-Automatic\Install-VoiceServer.ps1"
+
+The installer generates two independent random credentials, keeps them in
+an administrator/SYSTEM-only ProgramData folder, and preserves them on reruns.
+It starts the encrypted relay (TCP 52020), loopback ticket service (8743),
+and Caddy HTTPS proxy (TCP 443) as automatic startup tasks. Caddy is downloaded
+with SHA512 verification against the release checksum file. Certificate
+issuance uses TLS-ALPN on 443; no inbound 80 rule is required.
+
+Keep the Contabo ACCEPT TCP 443 and TCP 52020 rules ABOVE the DROP rule.
+Do not expose TCP 8743. Keep your existing RDP rules.
+
+Completion is reported only after listeners are present and trusted HTTPS
+returns the expected 400 error for an empty enrollment request. This confirms
+TLS and routing, not a real account login. If verification fails, inspect logs
+in C:\ProgramData\UT4VoiceServer and paste only the error output, not key files.
+
+Then test from the GAMING PC:
+Test-NetConnection 45.66.136.15 -Port 52020
+
+Use the UPDATED UT4VoiceClient-GUI.zip on every gaming PC. The old client DLL
+and old manual-key installers do not support this automatic credential cache.
+The updated GUI installs the SDK and overlay, configures endpoints, and starts
+account setup. Successful account enrollment provisions the transport key and
+signed ticket over HTTPS and protects them with CurrentUser DPAPI. Players
+never type a relay key or server address. They still enter their UT4 account
+login in the masked setup helper and repeat enrollment when tickets expire.
+
+Do not distribute this as live until real account enrollment and in-game
+voice have been verified. The installer cannot be tested against your VPS
+from the developer's local machine or install itself remotely.

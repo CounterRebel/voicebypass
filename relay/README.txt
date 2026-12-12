@@ -75,7 +75,17 @@ set_name are accepted, otherwise the reply carries the new status 7
 (unauthenticated). The published display name remains diagnostic client
 input, not an identity proof, even when ticket authentication is enabled.
 The default (no-argument) Processor constructor keeps the prior,
-unauthenticated behavior unchanged.
+unauthenticated behavior unchanged. Environment-based Server startup now
+uses VIVOX_TICKET_KEY, when set, to enable this enforcement; malformed keys
+fail startup. Explicit-key starts retain legacy behavior for existing tests.
+
+Use dist\UT4VoiceServer-Automatic\Install-VoiceServer.ps1 for deployment.
+It generates two independent keys without prompts, shares the signing key
+only between issuer and verifier, and starts both services plus Caddy.
+After successful HTTPS enrollment, voice_login saves the transport key in a
+CurrentUser-DPAPI file, relay-ticket.bin.transport-key. The client loads it
+before a legacy environment key, then still presents its signed account
+ticket. A shared transport credential alone does not permit a channel join.
 
 client.h provides an experimental nonblocking Windows frame transport. Call
 connect_loopback with a nonzero port for local testing, or connect with an

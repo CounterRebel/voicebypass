@@ -144,6 +144,45 @@ void create_shortcut(const std::wstring& shortcut_path, const std::wstring& targ
 	if (link) link->Release();
 }
 
+bool install_game_files(HWND window) {
+	wchar_t program_files[MAX_PATH]{};
+	if (SHGetFolderPathW(nullptr, CSIDL_PROGRAM_FILES, nullptr, SHGFP_TYPE_CURRENT, program_files) != S_OK) {
+		show_error(window, L"Could not locate Program Files.");
+		return false;
+	}
+	const std::wstring suffix = L"\\UnrealTournament\\Plugins\\NotForLicensees\\Vivox\\Binaries\\Win64\\vivoxsdk_x64.dll";
+	std::wstring root = std::wstring(program_files) + L"\\UnrealTournament";
+	if (GetFileAttributesW((root + suffix).c_str()) == INVALID_FILE_ATTRIBUTES) {
+		BROWSEINFOW browse{};
+		browse.hwndOwner = window;
+		browse.lpszTitle = L"Select the UT4 install folder containing Engine and UnrealTournament";
+		browse.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+		PIDLIST_ABSOLUTE folder = SHBrowseForFolderW(&browse);
+		wchar_t path[MAX_PATH]{};
+		bool selected = folder && SHGetPathFromIDListW(folder, path);
+		CoTaskMemFree(folder);
+		if (!selected) { show_error(window, L"A UT4 install folder is required. Installation cancelled."); return false; }
+		root = path;
+	}
+	for (const auto& file : std::vector<std::pair<std::wstring, std::wstring>>{
+		{L"vivoxsdk_x64.dll", root + suffix},
+		{L"version.dll", root + L"\\Engine\\Binaries\\Win64\\version.dll"}}) {
+		const std::wstring source = module_directory() + L"\\" + file.first;
+		const std::wstring backup = file.second + L".original";
+		if (GetFileAttributesW(source.c_str()) == INVALID_FILE_ATTRIBUTES) {
+			show_error(window, L"The package is missing a bundled voice DLL. Extract the complete updated ZIP."); return false;
+		}
+		if (GetFileAttributesW(file.second.c_str()) != INVALID_FILE_ATTRIBUTES &&
+			GetFileAttributesW(backup.c_str()) == INVALID_FILE_ATTRIBUTES && !CopyFileW(file.second.c_str(), backup.c_str(), TRUE)) {
+			show_error(window, L"Could not back up the game DLL. Close UT4 and run this installer as administrator using your own Windows account."); return false;
+		}
+		if (!CopyFileW(source.c_str(), file.second.c_str(), FALSE)) {
+			show_error(window, L"Could not install the voice DLL. Verify the selected UT4 folder, close UT4, and run this installer as administrator using your own Windows account."); return false;
+		}
+	}
+	return true;
+}
+
 void install(HWND window) {
 	if (SendMessageW(g_accept_check, BM_GETCHECK, 0, 0) != BST_CHECKED) {
 		show_error(window, L"Please read and agree to the disclaimer before installing.");
@@ -161,6 +200,7 @@ void install(HWND window) {
 		show_error(window, L"Windows could not locate your LocalAppData folder.");
 		return;
 	}
+	if (!install_game_files(window)) return;
 	g_install_dir = app_data + L"\\UT4VoiceClient";
 	g_login_path = g_install_dir + L"\\voice_login.exe";
 	set_status(L"Installing for this Windows user...");
@@ -172,9 +212,12 @@ void install(HWND window) {
 		set_status(L"Installation failed.");
 		return;
 	}
-	if (!set_user_environment(L"VIVOX_TICKET_HOST", host)) {
+	if (!set_user_environment(L"VIVOX_TICKET_HOST", host) ||
+		!set_user_environment(L"VIVOX_TICKET_PORT", L"443") ||
+		!set_user_environment(L"VIVOX_RELAY_HOST", L"45.66.136.15") ||
+		!set_user_environment(L"VIVOX_RELAY_PORT", L"52020")) {
 		EnableWindow(g_install_button, TRUE);
-		show_error(window, L"The helper was copied, but Windows would not save VIVOX_TICKET_HOST for your user.");
+		show_error(window, L"The helper was copied, but Windows would not save the automatic voice service settings for your user.");
 		set_status(L"Installation incomplete.");
 		return;
 	}
@@ -214,7 +257,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 			OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
 		g_ut4_icon = find_ut4_icon();
 		CreateWindowExW(0, L"STATIC", nullptr, WS_CHILD | WS_VISIBLE | SS_ICON,
-			20, 18, 64, 64, window, reinterpret_cast<HMENU>(kIconStatic), GetModuleHandleW(nullptr), nullptr);
+			20, 18, 64, 64, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIconStatic)), GetModuleHandleW(nullptr), nullptr);
 		HWND icon_control = GetDlgItem(window, kIconStatic);
 		if (icon_control) SendMessageW(icon_control, STM_SETICON, reinterpret_cast<WPARAM>(g_ut4_icon), 0);
 		HWND title = add_control(L"STATIC", L"UT4 Voice Client", WS_CHILD | WS_VISIBLE,
@@ -226,7 +269,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 			24, 100, 480, 24, window, 0);
 		g_disclaimer_box = add_control(L"EDIT",
 			L"This is unofficial community software and is not affiliated with or endorsed by Epic Games, Unreal Tournament, or Vivox.\r\n\r\n"
-			L"The installer configures the automatic voice-chat helper for this Windows user, connecting it to this project's own ticket service. You are responsible for confirming that you trust this software and its operator before installing it.\r\n\r\n"
+			L"The installer configures the automatic voice-chat helper for this Windows user, connecting it to this project's own ticket service. You are responsible for confirming that you trust this software and its operator before installing it. Installation replaces the game's Vivox SDK dependency and installs the mic-overlay DLL, preserving existing files as .original backups. Successful HTTPS account enrollment also provisions a transport credential and signed account ticket, protected on disk for this Windows user by DPAPI.\r\n\r\n"
 			L"The installer does not collect your UT4 password. When you choose account setup, voice_login.exe sends your login to the UT4 master service and sends a one-time exchange code to the ticket service so it can issue your voice ticket. The password is masked, kept in memory only, and is not written by this installer.\r\n\r\n"
 			L"Voice chat may transmit audio and account identifiers over the configured relay. Do not use this software if you do not agree to that arrangement. Review the project source and service operator's policies before proceeding.",
 			WS_CHILD | WS_VISIBLE | WS_BORDER | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL,

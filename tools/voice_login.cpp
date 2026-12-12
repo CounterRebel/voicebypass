@@ -40,6 +40,7 @@
 #include "../ticket_service/text_util.h"
 #include "../ticket_service/winhttp_request.h"
 #include "../relay/ticket_store.h"
+#include "../relay/ticket.h"
 #include <conio.h>
 #include <windows.h>
 #include <winhttp.h>
@@ -124,7 +125,7 @@ bool mint_exchange_code(const std::wstring& master_host, const std::string& acce
 }
 
 bool enroll_ticket(const std::wstring& ticket_host, unsigned short ticket_port, const std::string& exchange_code,
-	std::vector<std::uint8_t>& ticket_bytes, std::string& error) {
+	std::vector<std::uint8_t>& ticket_bytes, voice_relay::secure::Key& relay_key, std::string& error) {
 	std::string request_body = ticket_service::json_object_single_field("exchange_code", exchange_code);
 	std::string response;
 	if (!ticket_service::https_post(ticket_host, ticket_port, L"/enroll", std::string(), "application/json",
@@ -135,7 +136,13 @@ bool enroll_ticket(const std::wstring& ticket_host, unsigned short ticket_port, 
 		error = "ticket_service response had no ticket";
 		return false;
 	}
-	if (ticket_hex.empty() || ticket_hex.size() % 2 != 0) {
+	std::string key_hex;
+	if (!ticket_service::json_string_field(response, "relay_key", key_hex) ||
+		!voice_relay::secure::parse_key(key_hex, relay_key, error)) {
+		error = "ticket_service did not provide a valid automatic relay key; update the VPS service";
+		return false;
+	}
+	if (ticket_hex.size() != voice_relay::Ticket::encoded_size * 2) {
 		error = "ticket_service returned a malformed ticket";
 		return false;
 	}
@@ -183,10 +190,18 @@ int main() {
 	access_token.clear();
 
 	std::vector<std::uint8_t> ticket_bytes;
-	if (!enroll_ticket(ticket_host, ticket_port, enroll_code, ticket_bytes, error)) {
+	voice_relay::secure::Key relay_key{};
+	if (!enroll_ticket(ticket_host, ticket_port, enroll_code, ticket_bytes, relay_key, error)) {
 		std::fprintf(stderr, "voice_login: ticket enrollment failed: %s\n", error.c_str());
 		return 1;
 	}
+	const std::string key_path = voice_relay::secure::enrolled_key_path();
+	if (key_path.empty() || !voice_relay::TicketStore::save(
+		std::vector<std::uint8_t>(relay_key.begin(), relay_key.end()), error, key_path)) {
+		std::fprintf(stderr, "voice_login: could not save automatic relay credentials: %s\n", error.c_str());
+		return 1;
+	}
+	SecureZeroMemory(relay_key.data(), relay_key.size());
 	if (!voice_relay::TicketStore::save(ticket_bytes, error)) {
 		std::fprintf(stderr, "voice_login: could not save ticket: %s\n", error.c_str());
 		return 1;

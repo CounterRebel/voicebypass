@@ -1,6 +1,7 @@
 #pragma once
 
 #include "framing.h"
+#include "ticket_store.h"
 #include <windows.h>
 #include <bcrypt.h>
 #include <algorithm>
@@ -54,7 +55,21 @@ inline bool parse_key(std::string_view text, Key& key, std::string& error) {
 	return true;
 }
 
+inline std::string enrolled_key_path() {
+	std::string path = TicketStore::default_path();
+	return path.empty() ? path : path + ".transport-key";
+}
+
 inline bool load_key_from_environment(Key& key, std::string& error) {
+	const std::string path = enrolled_key_path();
+	if (!path.empty() && GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+		std::vector<std::uint8_t> bytes;
+		if (!TicketStore::load(bytes, error, path)) return false;
+		if (bytes.size() != key.size()) { error = "cached relay key has the wrong length"; return false; }
+		std::copy(bytes.begin(), bytes.end(), key.begin());
+		SecureZeroMemory(bytes.data(), bytes.size());
+		return true;
+	}
 	char value[65]{};
 	DWORD length = GetEnvironmentVariableA("VIVOX_RELAY_KEY", value, static_cast<DWORD>(sizeof(value)));
 	if (length == 0) {

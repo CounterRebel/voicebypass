@@ -49,6 +49,7 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <None Include="relay\automatic_auth_test.cpp" />
     <ClCompile Include="src\core.cpp" />
     <ClCompile Include="src\d3d_overlay.cpp" />
     <ClCompile Include="src\hooks.cpp" />
@@ -61,6 +62,7 @@
   <ItemGroup>
     <!-- Standalone executables are built separately, not linked into the proxy DLL. -->
     <None Include="dist\Contabo-TicketService\Install-TicketService.ps1" />
+    <None Include="dist\UT4VoiceServer-Automatic\Install-VoiceServer.ps1" />
     <None Include="src\client_installer.cpp" />
     <None Include="src\installer_client.cpp" />
     <None Include="src\local_team_state_test.cpp" />
@@ -126,6 +128,7 @@
     <Text Include="dist\UT4VoiceRelay-Standalone\QUICK_START.txt" />
     <Text Include="dist\UT4VoiceRelay-Standalone\README.txt" />
     <Text Include="dist\UT4VoiceRelay-Standalone\SETUP_GUIDE.txt" />
+    <Text Include="dist\UT4VoiceServer-Automatic\INSTALL.txt" />
     <Text Include="QUICK_REFERENCE_CARD.txt" />
     <Text Include="relay\README.txt" />
     <Text Include="session-state\files\gamer-client-package\README.txt" />

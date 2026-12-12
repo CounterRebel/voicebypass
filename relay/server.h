@@ -34,8 +34,24 @@ public:
 	}
 
 	bool start(const std::string& bindAddress, std::uint16_t port, std::string& error) {
+		if (started_) { error = "server already started"; return false; }
 		secure::Key key{};
 		if (!secure::load_key_from_environment(key, error)) return false;
+		char ticket_text[65]{};
+		DWORD length = GetEnvironmentVariableA("VIVOX_TICKET_KEY", ticket_text, sizeof(ticket_text));
+		if (length != 0) {
+			secure::Key ticket_key{};
+			if (length >= sizeof(ticket_text) || !secure::parse_key(std::string_view(ticket_text, length), ticket_key, error)) {
+				error = "invalid VIVOX_TICKET_KEY";
+				SecureZeroMemory(key.data(), key.size());
+				return false;
+			}
+			processor_ = protocol::Processor(ticket_key);
+			SecureZeroMemory(ticket_key.data(), ticket_key.size());
+			SecureZeroMemory(ticket_text, sizeof(ticket_text));
+		} else {
+			processor_ = protocol::Processor();
+		}
 		bool result = start(bindAddress, port, key, error);
 		SecureZeroMemory(key.data(), key.size());
 		return result;
