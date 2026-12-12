@@ -91,6 +91,8 @@
     <None Include="relay\secure_transport_test.cpp" />
     <None Include="relay\ticket_test.cpp" />
     <None Include="relay\ticket_store_test.cpp" />
+    <None Include="ticket_service\enroll_test.cpp" />
+    <None Include="ticket_service\text_util_test.cpp" />
     <None Include="run-isolated-tests.cmd" />
     <None Include="RUNNING_THE_INSTALLER.md" />
     <None Include="session-state\files\launch-ut4-traced.cmd" />
@@ -126,6 +128,7 @@
     <Text Include="session-state\files\to-share-with-timiimit\README.txt" />
     <Text Include="stub_sdk\CMakeLists.txt" />
     <Text Include="stub_sdk\README.txt" />
+    <Text Include="ticket_service\README.txt" />
     <Text Include="vivox-abi-findings.txt" />
   </ItemGroup>
   <ItemGroup>
@@ -153,6 +156,11 @@
     <ClInclude Include="stub_sdk\audio_bridge.h" />
     <ClInclude Include="stub_sdk\relay_bridge.h" />
     <ClInclude Include="stub_sdk\relay_media_api.h" />
+    <ClInclude Include="ticket_service\config.h" />
+    <ClInclude Include="ticket_service\enroll.h" />
+    <ClInclude Include="ticket_service\master_client.h" />
+    <ClInclude Include="ticket_service\text_util.h" />
+    <ClInclude Include="ticket_service\winhttp_master_client.h" />
   </ItemGroup>
   <PropertyGroup>
     <LocalDebuggerCommand>C:\Program Files\UnrealTournament\Engine\Binaries\Win64\UE4-Win64-Shipping.exe</LocalDebuggerCommand>
