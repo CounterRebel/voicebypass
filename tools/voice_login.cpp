@@ -44,6 +44,7 @@
 #include <windows.h>
 #include <winhttp.h>
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -154,6 +155,147 @@ void wipe(std::wstring& text) {
 void wipe(std::string& text) {
 	if (!text.empty()) SecureZeroMemory(text.data(), text.size());
 	text.clear();
+}
+
+std::string game_exchange_code_path() {
+	char* local_app_data = nullptr;
+	size_t length = 0;
+	if (_dupenv_s(&local_app_data, &length, "LOCALAPPDATA") != 0 || !local_app_data) return {};
+	std::string directory(local_app_data);
+	std::free(local_app_data);
+	directory += "\\UT4VoiceClient";
+	if (!CreateDirectoryA(directory.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return {};
+	return directory + "\\game-exchange-code.bin";
+}
+
+bool valid_exchange_code(const std::string& code) {
+	if (code.empty() || code.size() > 2048) return false;
+	return std::all_of(code.begin(), code.end(), [](unsigned char character) {
+		return std::isalnum(character) || character == '-' || character == '_' ||
+			character == '.' || character == '~';
+	});
+}
+
+bool save_game_exchange_code(const std::string& code, std::string& error) {
+	const std::string path = game_exchange_code_path();
+	if (path.empty()) {
+		error = "could not resolve the game exchange-code path";
+		return false;
+	}
+	if (!valid_exchange_code(code)) {
+		error = "master server returned an invalid game exchange code";
+		return false;
+	}
+	std::vector<std::uint8_t> bytes(code.begin(), code.end());
+	bool saved = voice_relay::TicketStore::save(bytes, error, path);
+	if (!bytes.empty()) SecureZeroMemory(bytes.data(), bytes.size());
+	return saved;
+}
+
+bool apply_voice_ini_patch(std::string& error) {
+	wchar_t local_app_data[MAX_PATH]{};
+	DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", local_app_data, ARRAYSIZE(local_app_data));
+	if (length == 0 || length >= ARRAYSIZE(local_app_data)) {
+		error = "could not resolve LOCALAPPDATA for the voice configuration";
+		return false;
+	}
+	const std::vector<std::wstring> candidates{
+		std::wstring(local_app_data) + L"\\UT4VoiceClient\\Ensure-Voice-Ini.ps1",
+		std::wstring(local_app_data) + L"\\UT4VoiceRelay\\Ensure-Voice-Ini.ps1"
+	};
+	std::wstring script_path;
+	for (const auto& candidate : candidates) {
+		if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) {
+			script_path = candidate;
+			break;
+		}
+	}
+	if (script_path.empty()) return true;
+
+	std::wstring command_line = L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" +
+		script_path + L"\"";
+	std::vector<wchar_t> mutable_command(command_line.begin(), command_line.end());
+	mutable_command.push_back(L'\0');
+	STARTUPINFOW startup{sizeof(startup)};
+	PROCESS_INFORMATION process{};
+	if (!CreateProcessW(nullptr, mutable_command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+		nullptr, nullptr, &startup, &process)) {
+		error = "Windows could not start the voice configuration update";
+		return false;
+	}
+	CloseHandle(process.hThread);
+	WaitForSingleObject(process.hProcess, INFINITE);
+	DWORD exit_code = 1;
+	bool completed = GetExitCodeProcess(process.hProcess, &exit_code) != FALSE;
+	CloseHandle(process.hProcess);
+	if (!completed || exit_code != 0) {
+		error = "the voice configuration update failed";
+		return false;
+	}
+	return true;
+}
+
+int launch_game(const std::wstring& game_path) {
+	if (GetFileAttributesW(game_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+		std::fprintf(stderr, "voice_login: UT4 executable was not found\n");
+		return 1;
+	}
+	std::string error;
+	if (!apply_voice_ini_patch(error)) {
+		std::fprintf(stderr, "voice_login: %s\n", error.c_str());
+		return 1;
+	}
+
+	const std::string code_path = game_exchange_code_path();
+	if (code_path.empty()) {
+		std::fprintf(stderr, "voice_login: could not resolve the game exchange-code path\n");
+		return 1;
+	}
+	const bool code_file_exists = GetFileAttributesA(code_path.c_str()) != INVALID_FILE_ATTRIBUTES;
+	std::vector<std::uint8_t> code_bytes;
+	error.clear();
+	if (code_file_exists && !voice_relay::TicketStore::load(code_bytes, error, code_path)) {
+		std::fprintf(stderr, "voice_login: could not read the saved game login: %s\n", error.c_str());
+		return 1;
+	}
+	std::string code(code_bytes.begin(), code_bytes.end());
+	if (!code_bytes.empty()) SecureZeroMemory(code_bytes.data(), code_bytes.size());
+	if (code_file_exists && !valid_exchange_code(code)) {
+		wipe(code);
+		std::fprintf(stderr, "voice_login: saved game login is invalid; run UT4 Voice Account Setup again\n");
+		return 1;
+	}
+
+	std::wstring command_line = L"\"" + game_path +
+		L"\" UnrealTournament -epicapp=UnrealTournamentDev -epicenv=Prod -EpicPortal";
+	if (!code.empty()) {
+		command_line += L" -AUTH_LOGIN=unused -AUTH_PASSWORD=" + widen(code) +
+			L" -AUTH_TYPE=exchangecode";
+	}
+	std::vector<wchar_t> mutable_command(command_line.begin(), command_line.end());
+	mutable_command.push_back(L'\0');
+	std::wstring working_directory = game_path;
+	size_t slash = working_directory.find_last_of(L"\\/");
+	if (slash != std::wstring::npos) working_directory.resize(slash);
+
+	STARTUPINFOW startup{sizeof(startup)};
+	PROCESS_INFORMATION process{};
+	BOOL launched = CreateProcessW(game_path.c_str(), mutable_command.data(), nullptr, nullptr, FALSE, 0,
+		nullptr, working_directory.c_str(), &startup, &process);
+	if (!launched) {
+		wipe(code);
+		std::fprintf(stderr, "voice_login: Windows could not start UT4 (error %lu)\n", GetLastError());
+		return 1;
+	}
+	CloseHandle(process.hThread);
+	CloseHandle(process.hProcess);
+	if (!code.empty() && !voice_relay::TicketStore::clear(code_path)) {
+		wipe(code);
+		std::fprintf(stderr, "voice_login: UT4 started, but the used one-time login code could not be removed\n");
+		return 1;
+	}
+	wipe(code);
+	return 0;
 }
 
 bool password_login(const std::wstring& master_host, const std::string& basic_auth, const std::string& username,
@@ -339,17 +481,26 @@ int run() {
 		std::fprintf(stderr, "voice_login: saved credentials could not be verified: %s\n", error.c_str());
 		return 1;
 	}
+	if (!save_game_exchange_code(game_code, error)) {
+		wipe(game_code);
+		std::fprintf(stderr, "voice_login: could not save the one-time game login: %s\n", error.c_str());
+		return 1;
+	}
+	wipe(game_code);
 
-	// The launcher script captures this single line to pass the game its own,
-	// still-unused, one-time exchange code (see client launcher integration).
 	std::printf("VOICE_LOGIN_OK\n");
-	std::printf("GAME_EXCHANGE_CODE=%s\n", game_code.c_str());
+	std::printf("The next UT4 Voice Client launch will sign in automatically.\n");
 	return 0;
 }
 
 } // namespace
 
-int main() {
+int wmain(int argc, wchar_t** argv) {
+	if (argc == 3 && std::wstring(argv[1]) == L"--launch-game") return launch_game(argv[2]);
+	if (argc != 1) {
+		std::fprintf(stderr, "Usage: voice_login.exe [--launch-game <UT4 executable>]\n");
+		return 1;
+	}
 	int exit_code = run();
 	pause_before_exit();
 	return exit_code;

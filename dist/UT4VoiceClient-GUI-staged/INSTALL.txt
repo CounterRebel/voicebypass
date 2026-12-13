@@ -1,0 +1,40 @@
+UT4 VOICE CLIENT - GUI INSTALLER
+
+This package installs account setup, the updated real-audio Vivox SDK and
+mic-overlay DLL. Close UT4 first. The VPS must use UT4VoiceServer-Automatic.
+No relay key or server address is entered by players; successful HTTPS
+account enrollment saves the transport credential and ticket using DPAPI.
+
+1. Extract the complete UT4VoiceClient-GUI folder.
+2. Double-click UT4VoiceClient-GUI-Installer.exe. Windows automatically shows
+   the normal administrator permission prompt; approve it with administrator
+   credentials. Per-user files, settings, account setup, and DPAPI credentials
+   remain tied to the signed-in desktop user even if another administrator
+   approves the prompt.
+3. Read the disclaimer in the installer and tick the agreement box.
+4. Click Install. The default UT4 installation folder is detected automatically.
+   If UT4 is installed elsewhere, choose the folder that directly contains both
+   Engine and UnrealTournament. Then click Set Up Account.
+5. Enter the player's UT4 username and password in the masked console window.
+   Usernames may contain spaces and letters from any language; account input is
+   read as Unicode and transmitted as UTF-8 without changing those characters.
+   If the master service rejects the credentials, the player gets up to three
+   attempts to correct the username or password. The installer itself never
+   handles the password. voice_login.exe sends the login to the UT4 master
+   service and uses a one-time exchange code to obtain the voice ticket from
+   this project's own ticket service.
+6. Wait for the installer to report "Account added and credentials verified
+   successfully." It reports success only after voice_login.exe exits normally
+   and the newly written DPAPI-protected ticket, relay credential, and one-time
+   game login are saved successfully. Click OK; the installer then closes.
+7. Start the game with the new "UT4 Voice Client" desktop shortcut. Its first
+   launch consumes the encrypted one-time game login and signs in automatically;
+   later launches use UT4's remembered master-server session. The separate
+   "UT4 Voice Account Setup" shortcut refreshes these credentials when needed.
+
+The installer extracts the UT4 game icon from the local UT4 executable when
+available. It is unofficial community software and is not affiliated with or
+endorsed by Epic Games, Unreal Tournament, or Vivox.
+
+Only install this package if you trust this software and its operator. Review
+the disclaimer shown in the GUI before accepting.

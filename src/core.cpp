@@ -44,6 +44,16 @@ DWORD WINAPI PollThread(LPVOID) {
     InitializeCriticalSection(&g_cs);
     OpenLog();
     VB_LOG("[init] built %s %s", __DATE__, __TIME__);
+    // UT4UU also installs MinHook detours during startup. Let it finish first;
+    // racing both hook installers makes UT4UU miss IndexExpansionContent and
+    // forces the game's slow full custom-content scan on every launch.
+    for (int i = 0; i < 200; ++i) {
+        if (GetModuleHandleW(L"UE4-UT4UU-Win64-Shipping.dll")) {
+            Sleep(1000);
+            break;
+        }
+        Sleep(50);
+    }
     MH_Initialize();
     VbInstallMicOverlay();
     for (int i = 0; i < 2400; ++i) {

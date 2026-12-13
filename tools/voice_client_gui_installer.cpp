@@ -52,6 +52,7 @@ FILETIME g_login_started_at{};
 std::wstring g_user_local_app_data;
 std::wstring g_install_dir;
 std::wstring g_login_path;
+std::wstring g_game_path;
 
 std::wstring module_directory() {
 	wchar_t path[MAX_PATH]{};
@@ -231,18 +232,40 @@ HICON find_ut4_icon() {
 	return LoadIconW(nullptr, IDI_APPLICATION);
 }
 
-void create_shortcut(const std::wstring& shortcut_path, const std::wstring& target) {
+void create_shortcut(const std::wstring& shortcut_path, const std::wstring& target,
+	const std::wstring& arguments, const std::wstring& description, const std::wstring& icon,
+	int show_command = SW_SHOWNORMAL) {
 	IShellLinkW* link = nullptr;
 	IPersistFile* persist = nullptr;
 	HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
 		IID_IShellLinkW, reinterpret_cast<void**>(&link));
 	if (SUCCEEDED(hr)) hr = link->SetPath(target.c_str());
-	if (SUCCEEDED(hr)) hr = link->SetDescription(L"Set up UT4 automatic voice chat authentication");
-	if (SUCCEEDED(hr)) hr = link->SetIconLocation(target.c_str(), 0);
+	if (SUCCEEDED(hr) && !arguments.empty()) hr = link->SetArguments(arguments.c_str());
+	if (SUCCEEDED(hr)) hr = link->SetDescription(description.c_str());
+	if (SUCCEEDED(hr)) hr = link->SetIconLocation(icon.c_str(), 0);
+	if (SUCCEEDED(hr)) hr = link->SetShowCmd(show_command);
 	if (SUCCEEDED(hr)) hr = link->QueryInterface(IID_IPersistFile, reinterpret_cast<void**>(&persist));
 	if (SUCCEEDED(hr)) hr = persist->Save(shortcut_path.c_str(), TRUE);
 	if (persist) persist->Release();
 	if (link) link->Release();
+}
+
+bool write_voice_ini_patch_script(const std::wstring& path) {
+	static const char script[] =
+		"$ErrorActionPreference = 'Stop'\r\n"
+		"$ini = Join-Path $env:USERPROFILE 'Documents\\UnrealTournament\\Saved\\Config\\WindowsNoEditor\\Engine.ini'\r\n"
+		"if (-not (Test-Path -LiteralPath $ini)) { exit 0 }\r\n"
+		"$content = [IO.File]::ReadAllText($ini)\r\n"
+		"$onlinePattern = '(?ms)(^\\[OnlineSubsystem\\]\\r?\\n(?:(?!^\\[).)*?^bHasVoiceEnabled\\s*=)[^\\r\\n]*'\r\n"
+		"$voicePattern = '(?ms)(^\\[Voice\\]\\r?\\n(?:(?!^\\[).)*?^bEnabled\\s*=)[^\\r\\n]*'\r\n"
+		"if ([regex]::IsMatch($content, $onlinePattern)) { $content = [regex]::Replace($content, $onlinePattern, '${1}false', 1) } else { $content += \"`r`n[OnlineSubsystem]`r`nbHasVoiceEnabled=false`r`n\" }\r\n"
+		"if ([regex]::IsMatch($content, $voicePattern)) { $content = [regex]::Replace($content, $voicePattern, '${1}false', 1) } else { $content += \"`r`n[Voice]`r`nbEnabled=false`r`n\" }\r\n"
+		"[IO.File]::WriteAllText($ini, $content, [Text.UTF8Encoding]::new($false))\r\n";
+	FILE* file = nullptr;
+	if (_wfopen_s(&file, path.c_str(), L"wb") != 0 || !file) return false;
+	bool written = fwrite(script, 1, sizeof(script) - 1, file) == sizeof(script) - 1;
+	fclose(file);
+	return written;
 }
 
 bool install_game_files(HWND window) {
@@ -268,6 +291,12 @@ bool install_game_files(HWND window) {
 	if (!is_valid_ut4_root(root)) {
 		set_status(L"Installation cancelled: the selected folder is not a UT4 installation.");
 		show_error(window, L"The selected folder is not valid. Choose the UT4 installation folder that directly contains both the Engine and UnrealTournament folders.");
+		return false;
+	}
+	g_game_path = root + L"\\Engine\\Binaries\\Win64\\UE4-Win64-Shipping.exe";
+	if (GetFileAttributesW(g_game_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+		set_status(L"Installation cancelled: the UT4 executable is missing.");
+		show_error(window, L"The selected folder does not contain the UT4 game executable.");
 		return false;
 	}
 
@@ -327,6 +356,12 @@ void install(HWND window) {
 		set_status(L"Installation failed.");
 		return;
 	}
+	if (!write_voice_ini_patch_script(g_install_dir + L"\\Ensure-Voice-Ini.ps1")) {
+		EnableWindow(g_install_button, TRUE);
+		show_error(window, L"Could not install the UT4 voice configuration update script.");
+		set_status(L"Installation incomplete.");
+		return;
+	}
 	if (!set_user_environment(L"VIVOX_TICKET_HOST", ticket_host) ||
 		!set_user_environment(L"VIVOX_TICKET_PORT", ticket_port) ||
 		!set_user_environment(L"VIVOX_RELAY_HOST", relay_host) ||
@@ -337,7 +372,13 @@ void install(HWND window) {
 		return;
 	}
 	std::wstring desktop = known_folder(FOLDERID_Desktop, g_interactive_user_token);
-	if (!desktop.empty()) create_shortcut(desktop + L"\\UT4 Voice Account Setup.lnk", g_login_path);
+	if (!desktop.empty()) {
+		create_shortcut(desktop + L"\\UT4 Voice Account Setup.lnk", g_login_path, L"",
+			L"Set up UT4 automatic voice chat authentication", g_login_path);
+		create_shortcut(desktop + L"\\UT4 Voice Client.lnk", g_login_path,
+			L"--launch-game \"" + g_game_path + L"\"", L"Start UT4 with voice chat",
+			g_game_path, SW_HIDE);
+	}
 
 	set_status(L"Installation complete. You can now set up your UT4 account.");
 	EnableWindow(g_launch_button, TRUE);
@@ -396,7 +437,7 @@ void poll_account_setup(HWND window) {
 		return;
 	}
 	set_status(L"Account added and credentials verified successfully.");
-	show_info(window, L"UT4 account setup succeeded. The signed ticket and relay credential were newly saved and verified with Windows encryption for this user.");
+	show_info(window, L"UT4 account setup succeeded. The signed ticket, relay credential, and one-time game login were saved with Windows encryption for this user. Use the 'UT4 Voice Client' desktop shortcut to start the game and sign in automatically.");
 	DestroyWindow(window);
 }
 

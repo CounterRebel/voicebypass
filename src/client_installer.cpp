@@ -281,7 +281,11 @@ BOOL write_client_launcher(const char* launcher_path, const char* key_file, cons
 	fprintf(file, "set \"VIVOX_STUB_TRACE=1\"\n");
 	fprintf(file, "powershell -NoProfile -ExecutionPolicy Bypass -File \"%s\"\n", ini_patch_script_path);
 	fprintf(file, "if errorlevel 1 (echo Failed to apply the UT4 voice configuration. & pause & exit /b 1)\n");
-	fprintf(file, "start \"\" /d \"%s\" \"%s\" UnrealTournament -epicapp=UnrealTournamentDev -epicenv=Prod -EpicPortal\n", game_directory, game_exe_path);
+	fprintf(file, "if exist \"%%LOCALAPPDATA%%\\UT4VoiceClient\\voice_login.exe\" (\n");
+	fprintf(file, "  \"%%LOCALAPPDATA%%\\UT4VoiceClient\\voice_login.exe\" --launch-game \"%s\"\n", game_exe_path);
+	fprintf(file, ") else (\n");
+	fprintf(file, "  start \"\" /d \"%s\" \"%s\" UnrealTournament -epicapp=UnrealTournamentDev -epicenv=Prod -EpicPortal\n", game_directory, game_exe_path);
+	fprintf(file, ")\n");
 	fprintf(file, "endlocal\n");
 	fclose(file);
 	log_msg("[OK] Created client launcher: %s", launcher_path);

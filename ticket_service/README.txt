@@ -132,12 +132,12 @@ own. There is deliberately no in-process hook into the game and no change
 to UT4MasterServer -- this tool only ever calls the same public endpoints
 the game's own login screen already calls.
 
-voice_login.exe also prints the game's own, still-unused, second exchange
-code as "GAME_EXCHANGE_CODE=..." on success, for anyone who wants to also
-launch UT4 itself via the documented
-"-AUTH_LOGIN=unused -AUTH_PASSWORD=<code> -AUTH_TYPE=exchangecode" flow
-instead of the game's own in-game login dialog; this is optional and not
-required for ticket enrollment to work.
+voice_login.exe saves the game's own, still-unused, second exchange code with
+CurrentUser DPAPI. The "UT4 Voice Client" shortcut invokes voice_login.exe with
+--launch-game, which decrypts that one-time code, passes it through the documented
+"-AUTH_LOGIN=unused -AUTH_PASSWORD=<code> -AUTH_TYPE=exchangecode" flow, and
+deletes it after UT4 starts. Later launches use UT4's remembered master-server
+session. This game login remains separate from voice-ticket enrollment.
 
 Automatic deployment
 --------------------
