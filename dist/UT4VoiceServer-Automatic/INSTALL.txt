@@ -26,6 +26,26 @@ in C:\ProgramData\UT4VoiceServer and paste only the error output, not key files.
 Then test from the GAMING PC:
 Test-NetConnection 45.66.136.15 -Port 52020
 
+VOICE BANS (on the VPS, in PowerShell as Administrator)
+
+When a player joins voice, the relay log records the verified account ID and
+client-supplied display name. Display names can be impersonated; independently
+confirm the 32-character account ID before banning it:
+
+Get-Content C:\ProgramData\UT4VoiceServer\relay.log -Tail 100
+
+Replace ACCOUNT_ID below with the verified 32-character hexadecimal ID:
+
+& "$env:ProgramFiles\UT4VoiceServer\Manage-VoiceBans.ps1" -Action Ban -AccountId ACCOUNT_ID
+& "$env:ProgramFiles\UT4VoiceServer\Manage-VoiceBans.ps1" -Action Unban -AccountId ACCOUNT_ID
+& "$env:ProgramFiles\UT4VoiceServer\Manage-VoiceBans.ps1" -Action List
+
+Ban and unban restart the relay and disconnect all current voice users. The
+ban prevents the account from using this voice relay, including with previously
+issued tickets; it does not ban the account from UT4 hubs or the master server.
+Bans are preserved when the installer is rerun. Missing or invalid ban files
+prevent the relay from starting. Account IDs and logs should be kept private.
+
 Use the UPDATED UT4VoiceClient-GUI.zip on every gaming PC. The old client DLL
 and old manual-key installers do not support this automatic credential cache.
 The updated GUI installs the SDK and overlay, configures endpoints, and starts

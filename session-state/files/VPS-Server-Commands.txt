@@ -1,0 +1,120 @@
+UT4 VOICE RELAY - VPS SERVER COMMAND REFERENCE
+================================================
+VPS: 45.66.136.15
+Relay port: 52020 (TCP)
+Ticket service (loopback only): 8743
+HTTPS proxy (Caddy): 443
+
+Connect with Remote Desktop (mstsc) to 45.66.136.15, then open PowerShell
+AS ADMINISTRATOR before running any command below.
+
+
+1. INSTALL / REINSTALL THE SERVER PACKAGE
+------------------------------------------
+Use this after copying an updated UT4VoiceServer-Automatic.zip to the VPS
+Desktop and extracting it. Safe to rerun -- it preserves existing keys and
+bans.
+
+Set-ExecutionPolicy -Scope Process Bypass -Force; & "$env:USERPROFILE\Desktop\UT4VoiceServer-Automatic\Install-VoiceServer.ps1"
+
+
+2. CHECK THE RELAY IS RUNNING AND LISTENING
+---------------------------------------------
+Get-NetTCPConnection -LocalPort 52020 -State Listen
+
+Get-Process -Id (Get-NetTCPConnection -LocalPort 52020 -State Listen).OwningProcess | Select-Object Path, StartTime
+
+
+3. VIEW LOGS
+-------------
+Recent connection activity (last 50 lines):
+Get-Content C:\ProgramData\UT4VoiceServer\relay.log -Tail 50
+
+Live-follow connection activity while testing (Ctrl+C to stop):
+Get-Content C:\ProgramData\UT4VoiceServer\relay.log -Tail 20 -Wait
+
+Show only player connections and disconnections as they happen:
+Get-Content C:\ProgramData\UT4VoiceServer\relay.log -Wait | Select-String "player connected|player disconnected"
+
+Recent errors (bad/invalid frames, disconnect causes):
+Get-Content C:\ProgramData\UT4VoiceServer\relay-error.log -Tail 100
+
+A healthy connection line looks like this (timestamp is the VPS local time):
+[2026-12-13 14:30:25.417] relay: player connected id=12 account=<32-hex-id> name=PlayerName
+[2026-12-13 14:35:10.902] relay: player disconnected id=12
+
+The timestamp format is: YYYY-MM-DD HH:MM:SS.milliseconds.
+
+A broken/incompatible client produces lines like:
+relay: invalid frame length
+relay: client receive failed
+(This usually means that PC is still running an old/unpatched client DLL.)
+
+
+4. CONFIRM THE UPDATED SERVER FILES ARE PRESENT
+--------------------------------------------------
+Test-Path "C:\ProgramData\UT4VoiceServer\relay.log"
+Test-Path "C:\ProgramData\UT4VoiceServer\voice-bans.txt"
+Test-Path "$env:ProgramFiles\UT4VoiceServer\Manage-VoiceBans.ps1"
+
+
+5. PLAYER BAN MANAGEMENT
+--------------------------
+Bans use the verified 32-character hexadecimal account ID from relay.log,
+NOT the display name (display names can be impersonated). Always confirm
+the account ID from the log before banning.
+
+Ban a player:
+& "$env:ProgramFiles\UT4VoiceServer\Manage-VoiceBans.ps1" -Action Ban -AccountId ACCOUNT_ID
+
+Unban a player:
+& "$env:ProgramFiles\UT4VoiceServer\Manage-VoiceBans.ps1" -Action Unban -AccountId ACCOUNT_ID
+
+List all current bans:
+& "$env:ProgramFiles\UT4VoiceServer\Manage-VoiceBans.ps1" -Action List
+
+NOTE: Ban/unban restarts the relay process and briefly disconnects ALL
+currently connected voice users (not just the banned one). The ban only
+blocks the account from this voice relay -- it does NOT ban the player from
+UT4 hubs, matches, or the master server. Bans persist across reinstalls of
+the server package.
+
+
+6. TEST CONNECTIVITY FROM A GAMING PC
+----------------------------------------
+Run this on the PLAYER'S computer (not the VPS) to confirm the relay port
+is reachable:
+
+Test-NetConnection 45.66.136.15 -Port 52020
+
+A successful result shows: TcpTestSucceeded : True
+This only confirms the port is open -- it does NOT confirm voice/auth is
+actually working. Use the relay.log check in section 3 for that.
+
+
+7. FILE LOCATIONS (VPS)
+--------------------------
+Ban list:              C:\ProgramData\UT4VoiceServer\voice-bans.txt
+Relay log:             C:\ProgramData\UT4VoiceServer\relay.log
+Relay error log:       C:\ProgramData\UT4VoiceServer\relay-error.log
+Relay executable:      C:\Program Files\UT4VoiceServer\relay_server.exe
+Ban manager script:    C:\Program Files\UT4VoiceServer\Manage-VoiceBans.ps1
+
+Never share the contents of ProgramData key/credential files, passwords,
+or full private logs with anyone outside trusted admins.
+
+
+8. CLIENT-SIDE (GAMING PC) CHECKS
+-------------------------------------
+Confirm the updated replacement DLL is in place (path may vary by UT4
+install location):
+Get-Item "C:\Program Files\Epic Games\UnrealTournament\Engine\Binaries\Win64\vivoxsdk_x64.dll"
+
+Confirm the client has a saved/enrolled credential (DPAPI-protected):
+Get-ChildItem "$env:LOCALAPPDATA\UT4VoiceClient\"
+
+Every player experiencing voice issues should be using:
+- The latest UT4VoiceClient-GUI installer (not old manual-key installers)
+- The "UT4 Voice Client" desktop shortcut to launch UT4 (not a stale shortcut)
+- A completed "Set Up Account" run reporting:
+  "Account added and credentials verified successfully."

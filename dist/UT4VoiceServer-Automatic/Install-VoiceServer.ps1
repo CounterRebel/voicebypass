@@ -7,7 +7,7 @@ $root = Join-Path $env:ProgramFiles 'UT4VoiceServer'
 $data = Join-Path $env:ProgramData 'UT4VoiceServer'
 $hostName = '45-66-136-15.sslip.io'
 $tasks = @('UT4 Voice Relay', 'UT4 Voice Ticket Service', 'UT4 Voice Ticket Service TLS Proxy')
-foreach ($name in @('relay_server.exe', 'ticket_service.exe')) {
+foreach ($name in @('relay_server.exe', 'ticket_service.exe', 'Manage-VoiceBans.ps1')) {
 	if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot $name))) { throw "Missing bundled $name. Extract the complete ZIP first." }
 }
 New-Item -ItemType Directory -Path $root,$data -Force | Out-Null
@@ -26,11 +26,13 @@ function Ensure-Key([string]$path) {
 }
 Ensure-Key (Join-Path $data 'relay-key.txt')
 Ensure-Key (Join-Path $data 'ticket-key.txt')
+$banList = Join-Path $data 'voice-bans.txt'
+if (-not (Test-Path -LiteralPath $banList)) { [IO.File]::WriteAllText($banList, '', [Text.Encoding]::ASCII) }
 foreach ($task in $tasks) {
 	if (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $task }
 }
 Start-Sleep -Seconds 2
-foreach ($name in @('relay_server.exe', 'ticket_service.exe')) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $root $name) -Force }
+foreach ($name in @('relay_server.exe', 'ticket_service.exe', 'Manage-VoiceBans.ps1')) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $root $name) -Force }
 $caddy = Join-Path $root 'caddy.exe'
 if (-not (Test-Path -LiteralPath $caddy)) {
 	$base = 'https://github.com/caddyserver/caddy/releases/download/v2.8.4'
@@ -75,6 +77,7 @@ if ($Mode -eq 'tls') {
 	$env:VIVOX_RELAY_KEY = ([IO.File]::ReadAllText("$data\relay-key.txt")).Trim()
 	$env:VIVOX_TICKET_KEY = ([IO.File]::ReadAllText("$data\ticket-key.txt")).Trim()
 	if ($Mode -eq 'relay') {
+		$env:VIVOX_BAN_LIST = "$data\voice-bans.txt"
 		$process = Start-Process -FilePath "$root\relay_server.exe" -ArgumentList @('52020','0.0.0.0') -RedirectStandardOutput "$data\relay.log" -RedirectStandardError "$data\relay-error.log" -NoNewWindow -Wait -PassThru
 	} else {
 		$env:TICKET_SERVICE_BIND_ADDRESS = '127.0.0.1'

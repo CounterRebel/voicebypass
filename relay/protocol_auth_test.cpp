@@ -92,5 +92,18 @@ int main() {
 	check(reply_is(gated.process(client, Frame{p::join, {'r', 'e', 'd'}}), client, p::join, p::Status::unauthenticated),
 		"disconnect clears authentication; the same client id must re-authenticate");
 
+	BanList bans{test_account(1)};
+	p::Processor moderated(key, fixed_clock, bans);
+	check(reply_is(moderated.process(client, valid), client, p::auth_ticket, p::Status::unauthenticated),
+		"a valid ticket for a banned account is rejected");
+	check(reply_is(moderated.process(client, Frame{p::join, {'r'}}), client, p::join, p::Status::unauthenticated),
+		"a banned account cannot join");
+	Frame allowed = make_auth_ticket_frame(key, 2000, 2);
+	check(reply_is(moderated.process(99, allowed), 99, p::auth_ticket, p::Status::ok),
+		"another account can authenticate");
+	check(moderated.account_id(99) && *moderated.account_id(99) == test_account(2),
+		"the verified account ID is exposed for logging");
+	check(moderated.account_id(client) == nullptr, "the rejected account is not authenticated");
+
 	return failures ? 1 : 0;
 }

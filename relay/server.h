@@ -39,6 +39,19 @@ public:
 		if (!secure::load_key_from_environment(key, error)) return false;
 		char ticket_text[65]{};
 		DWORD length = GetEnvironmentVariableA("VIVOX_TICKET_KEY", ticket_text, sizeof(ticket_text));
+		char ban_path[32768]{};
+		DWORD ban_length = GetEnvironmentVariableA("VIVOX_BAN_LIST", ban_path, sizeof(ban_path));
+		BanList bans;
+		if (ban_length >= sizeof(ban_path) || (ban_length != 0 && !load_ban_list(ban_path, bans, error))) {
+			if (ban_length >= sizeof(ban_path)) error = "VIVOX_BAN_LIST path is too long";
+			SecureZeroMemory(key.data(), key.size());
+			return false;
+		}
+		if (ban_length != 0 && length == 0) {
+			error = "VIVOX_BAN_LIST requires VIVOX_TICKET_KEY";
+			SecureZeroMemory(key.data(), key.size());
+			return false;
+		}
 		if (length != 0) {
 			secure::Key ticket_key{};
 			if (length >= sizeof(ticket_text) || !secure::parse_key(std::string_view(ticket_text, length), ticket_key, error)) {
@@ -46,7 +59,7 @@ public:
 				SecureZeroMemory(key.data(), key.size());
 				return false;
 			}
-			processor_ = protocol::Processor(ticket_key);
+			processor_ = protocol::Processor(ticket_key, &unix_time_now, std::move(bans));
 			SecureZeroMemory(ticket_key.data(), ticket_key.size());
 			SecureZeroMemory(ticket_text, sizeof(ticket_text));
 		} else {
@@ -153,6 +166,18 @@ private:
 		secure::Channel channel;
 	};
 
+	static std::string local_timestamp() {
+		SYSTEMTIME now{};
+		GetLocalTime(&now);
+		char text[64]{};
+		std::snprintf(text, sizeof(text), "%04u-%02u-%02u %02u:%02u:%02u.%03u",
+			static_cast<unsigned>(now.wYear), static_cast<unsigned>(now.wMonth),
+			static_cast<unsigned>(now.wDay), static_cast<unsigned>(now.wHour),
+			static_cast<unsigned>(now.wMinute), static_cast<unsigned>(now.wSecond),
+			static_cast<unsigned>(now.wMilliseconds));
+		return text;
+	}
+
 	bool start_error(std::string& error, const char* operation) {
 		error = std::string(operation) + " failed: " + std::to_string(WSAGetLastError());
 		close();
@@ -248,14 +273,25 @@ private:
 		}
 		Frame frame;
 		if (!client.channel.open(wire, frame, error)) return false;
-		if (frame.type == protocol::set_name) {
+		auto outcome = processor_.process(id, frame);
+		if (frame.type == protocol::auth_ticket && outcome.status == protocol::Status::unauthenticated) {
+			error = "banned account rejected";
+			return false;
+		}
+		if (frame.type == protocol::set_name && outcome.status == protocol::Status::ok) {
 			std::string name(frame.payload.begin(), frame.payload.end());
-			if (!name.empty() && name.size() <= 63)
-				std::fprintf(stdout, "relay: player connected id=%llu name=%s\n",
-					static_cast<unsigned long long>(id), name.c_str());
+			for (char& character : name) {
+				const auto byte = static_cast<unsigned char>(character);
+				if (byte < 32 || byte == 127) character = '?';
+			}
+			const AccountId* account = processor_.account_id(id);
+			std::string account_text = account ? ticket_service::hex_encode(account->data(), account->size()) : "unavailable";
+			const std::string timestamp = local_timestamp();
+			std::fprintf(stdout, "[%s] relay: player connected id=%llu account=%s name=%s\n",
+				timestamp.c_str(), static_cast<unsigned long long>(id), account_text.c_str(), name.c_str());
 			std::fflush(stdout);
 		}
-		deliver(processor_.process(id, frame));
+		deliver(outcome);
 		return true;
 	}
 
@@ -318,7 +354,9 @@ private:
 		protocol::Outcome outcome = processor_.disconnect(id);
 		if (outcome.status != protocol::Status::ok && outcome.status != protocol::Status::not_joined)
 			std::fprintf(stderr, "relay: unexpected disconnect result\n");
-		std::fprintf(stdout, "relay: player disconnected id=%llu\n", static_cast<unsigned long long>(id));
+		const std::string timestamp = local_timestamp();
+		std::fprintf(stdout, "[%s] relay: player disconnected id=%llu\n",
+			timestamp.c_str(), static_cast<unsigned long long>(id));
 		std::fflush(stdout);
 		if (notify) deliver(outcome);
 		close_socket(client.socket);

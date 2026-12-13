@@ -46,8 +46,10 @@ library overload taking only a port remains bound to IPv4 loopback
 (127.0.0.1); the three-argument overload accepts an explicit IPv4 bind address.
 It assigns connection IDs, processes frames and removes disconnected members.
 After authentication, clients publish their UT4 display names; the server
-writes lines such as `relay: player connected id=12 name=PlayerTwo` to stdout
-(and therefore to the installer's `C:\\ProgramData\\UT4VoiceRelay\\relay.log`).
+writes timestamped lines such as `[2026-12-13 14:30:25.417] relay: player connected
+id=12 account=<32-hex-ID> name=PlayerTwo` and
+`[2026-12-13 14:35:10.902] relay: player disconnected id=12` to stdout (and
+therefore to the installer's `C:\\ProgramData\\UT4VoiceRelay\\relay.log`).
 It permits at most FD_SETSIZE - 1 connections (63 with the default Windows
 setting), including idle or unjoined clients, and limits each pending output
 queue to 32768 bytes. Invalid frames and slow clients are disconnected.

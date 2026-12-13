@@ -3,6 +3,7 @@
 
 #include "framing.h"
 #include "ticket.h"
+#include "ban_list.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -59,8 +60,13 @@ public:
 	// set_name are accepted. Default-constructed Processor keeps the old,
 	// unauthenticated behavior unchanged so existing tests/usages are unaffected.
 	explicit Processor(const secure::Key& ticket_key,
-		std::function<std::uint64_t()> clock = &unix_time_now)
-		: ticket_key_(ticket_key), clock_(std::move(clock)), auth_required_(true) {}
+		std::function<std::uint64_t()> clock = &unix_time_now, BanList bans = {})
+		: ticket_key_(ticket_key), clock_(std::move(clock)), auth_required_(true), bans_(std::move(bans)) {}
+
+	const AccountId* account_id(ClientId client) const {
+		auto it = authenticated_.find(client);
+		return it == authenticated_.end() ? nullptr : &it->second;
+	}
 
 	Outcome process(ClientId client, const Frame& frame) {
 		if (client == 0) return {Status::invalid_client, {}};
@@ -70,6 +76,8 @@ public:
 			std::string error;
 			if (!verify_ticket(ticket_key_, frame.payload, clock_(), account_id, error))
 				return acknowledge(client, frame.type, Status::invalid_payload);
+			if (bans_.find(account_id) != bans_.end())
+				return acknowledge(client, frame.type, Status::unauthenticated);
 			authenticated_[client] = account_id;
 			return acknowledge(client, frame.type, Status::ok);
 		}
@@ -195,6 +203,7 @@ private:
 	secure::Key ticket_key_{};
 	std::function<std::uint64_t()> clock_ = &unix_time_now;
 	bool auth_required_ = false;
+	BanList bans_;
 	std::unordered_map<ClientId, std::array<std::uint8_t, Ticket::account_id_size>> authenticated_;
 };
 
