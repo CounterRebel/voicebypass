@@ -30,8 +30,9 @@ account enrollment saves the transport credential and ticket using DPAPI.
 7. Start the game with the new "UT4 Voice Client" desktop shortcut. Before
    every launch it silently signs in to the master server and creates a fresh
    one-time game login, so the password does not need to be entered again.
-   The separate "UT4 Voice Account Setup" shortcut can be used to replace the
-   saved credentials if the password changes or automatic login fails.
+   If automatic login is unavailable, the launcher explains the problem and
+   offers to start UT4 anyway. Use the separate "UT4 Voice Account Setup"
+   shortcut to replace missing or outdated saved credentials.
 
 The installer extracts the UT4 game icon from the local UT4 executable when
 available. It is unofficial community software and is not affiliated with or

@@ -50,6 +50,8 @@
 #include <string>
 #include <vector>
 
+#pragma comment(lib, "user32.lib")
+
 namespace {
 
 // This project's own deployed ticket_service (Contabo VPS running
@@ -287,8 +289,11 @@ int launch_game(const std::wstring& game_path) {
 	const std::string basic_auth = env_or("VIVOX_CLIENT_BASIC_AUTH",
 		"Basic MzRhMDJjZjhmNDQxNGUyOWIxNTkyMTg3NmRhMzZmOWE6ZGFhZmJjY2M3Mzc3NDUwMzlkZmZlNTNkOTRmYzc2Y2Y=");
 	if (!refresh_game_exchange_code(master_host, basic_auth, error)) {
-		std::fprintf(stderr, "voice_login: could not refresh the game login: %s\n", error.c_str());
-		return 1;
+		std::wstring message = L"Automatic master-server login is not available:\n\n" + widen(error) +
+			L"\n\nRun 'UT4 Voice Account Setup' to enable automatic login.\n\nLaunch UT4 anyway?";
+		if (MessageBoxW(nullptr, message.c_str(), L"UT4 Voice Client", MB_YESNO | MB_ICONWARNING) != IDYES)
+			return 1;
+		error.clear();
 	}
 	if (!apply_voice_ini_patch(error)) {
 		std::fprintf(stderr, "voice_login: %s\n", error.c_str());
