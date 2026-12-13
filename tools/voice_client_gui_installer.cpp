@@ -250,6 +250,11 @@ void create_shortcut(const std::wstring& shortcut_path, const std::wstring& targ
 	if (link) link->Release();
 }
 
+void remove_shortcut_if_exists(const std::wstring& shortcut_path) {
+	if (shortcut_path.empty() || GetFileAttributesW(shortcut_path.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+	DeleteFileW(shortcut_path.c_str());
+}
+
 bool write_voice_ini_patch_script(const std::wstring& path) {
 	static const char script[] =
 		"$ErrorActionPreference = 'Stop'\r\n"
@@ -373,9 +378,17 @@ void install(HWND window) {
 	}
 	std::wstring desktop = known_folder(FOLDERID_Desktop, g_interactive_user_token);
 	if (!desktop.empty()) {
-		create_shortcut(desktop + L"\\UT4 Voice Account Setup.lnk", g_login_path, L"",
+		const std::wstring legacy_setup = desktop + L"\\UT4 Voice Account Setup.lnk";
+		const std::wstring legacy_client = desktop + L"\\UT4 Voice Client.lnk";
+		const std::wstring legacy_host = desktop + L"\\UT4 Voice Host.lnk";
+		const std::wstring legacy_with_voice = desktop + L"\\Unreal Tournament 4 with Voice.lnk";
+		remove_shortcut_if_exists(legacy_setup);
+		remove_shortcut_if_exists(legacy_client);
+		remove_shortcut_if_exists(legacy_host);
+		remove_shortcut_if_exists(legacy_with_voice);
+		create_shortcut(legacy_setup, g_login_path, L"",
 			L"Set up UT4 automatic voice chat authentication", g_login_path);
-		create_shortcut(desktop + L"\\UT4 Voice Client.lnk", g_login_path,
+		create_shortcut(legacy_client, g_login_path,
 			L"--launch-game \"" + g_game_path + L"\"", L"Start UT4 with voice chat",
 			g_game_path, SW_HIDE);
 	}
