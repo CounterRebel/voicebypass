@@ -12,14 +12,14 @@
 //   1. password login -> access_token            (never stored)
 //   2. access_token -> exchange_code #1 (enroll)  -> POST to ticket_service
 //      -> signed relay ticket -> relay/ticket_store.h (DPAPI, this user only)
-//   3. after enrollment, access_token -> exchange_code #2 (game), printed so
-//      the launcher script can pass it to UnrealTournament.exe as
+//   3. after enrollment, access_token -> exchange_code #2 (game), saved for
+//      the launcher to pass to UnrealTournament.exe as
 //      -AUTH_LOGIN=unused -AUTH_PASSWORD=<code> -AUTH_TYPE=exchangecode
 //
-// The password itself is only ever held in memory and is never written to
-// disk or logged. Run this once per login; after that the cached ticket in
-// ticket_store lets the voice client auto-connect without asking again
-// until the ticket expires.
+// After the initial setup, the username and password are protected with
+// Windows DPAPI for this Windows user. The launcher uses them only in memory
+// to mint a fresh one-time game code before each UT4 launch; plaintext
+// credentials are never written or logged.
 //
 // Build (same pattern as the rest of relay/ and ticket_service/, no CMake
 // project yet):
@@ -157,7 +157,7 @@ void wipe(std::string& text) {
 	text.clear();
 }
 
-std::string game_exchange_code_path() {
+std::string client_data_path(const char* file_name) {
 	char* local_app_data = nullptr;
 	size_t length = 0;
 	if (_dupenv_s(&local_app_data, &length, "LOCALAPPDATA") != 0 || !local_app_data) return {};
@@ -165,7 +165,47 @@ std::string game_exchange_code_path() {
 	std::free(local_app_data);
 	directory += "\\UT4VoiceClient";
 	if (!CreateDirectoryA(directory.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return {};
-	return directory + "\\game-exchange-code.bin";
+	return directory + "\\" + file_name;
+}
+
+std::string game_exchange_code_path() {
+	return client_data_path("game-exchange-code.bin");
+}
+
+std::string username_path() {
+	return client_data_path("username.bin");
+}
+
+std::string password_path() {
+	return client_data_path("password.bin");
+}
+
+bool save_secret(const std::string& value, const std::string& path, std::string& error) {
+	if (value.empty() || path.empty()) {
+		error = "account credential is empty or its storage path could not be resolved";
+		return false;
+	}
+	std::vector<std::uint8_t> bytes(value.begin(), value.end());
+	bool saved = voice_relay::TicketStore::save(bytes, error, path);
+	SecureZeroMemory(bytes.data(), bytes.size());
+	return saved;
+}
+
+bool load_secret(std::string& value, const std::string& path, std::string& error) {
+	std::vector<std::uint8_t> bytes;
+	if (!voice_relay::TicketStore::load(bytes, error, path)) return false;
+	value.assign(bytes.begin(), bytes.end());
+	if (!bytes.empty()) SecureZeroMemory(bytes.data(), bytes.size());
+	return !value.empty();
+}
+
+bool save_login_credentials(const std::string& username, const std::string& password, std::string& error) {
+	if (!save_secret(username, username_path(), error)) return false;
+	if (!save_secret(password, password_path(), error)) {
+		voice_relay::TicketStore::clear(username_path());
+		return false;
+	}
+	return true;
 }
 
 bool valid_exchange_code(const std::string& code) {
@@ -235,12 +275,21 @@ bool apply_voice_ini_patch(std::string& error) {
 	return true;
 }
 
+bool refresh_game_exchange_code(const std::wstring& master_host, const std::string& basic_auth, std::string& error);
+
 int launch_game(const std::wstring& game_path) {
 	if (GetFileAttributesW(game_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
 		std::fprintf(stderr, "voice_login: UT4 executable was not found\n");
 		return 1;
 	}
 	std::string error;
+	const std::wstring master_host = widen(env_or("VIVOX_MASTER_HOST", "master-ut4.timiimit.com"));
+	const std::string basic_auth = env_or("VIVOX_CLIENT_BASIC_AUTH",
+		"Basic MzRhMDJjZjhmNDQxNGUyOWIxNTkyMTg3NmRhMzZmOWE6ZGFhZmJjY2M3Mzc3NDUwMzlkZmZlNTNkOTRmYzc2Y2Y=");
+	if (!refresh_game_exchange_code(master_host, basic_auth, error)) {
+		std::fprintf(stderr, "voice_login: could not refresh the game login: %s\n", error.c_str());
+		return 1;
+	}
 	if (!apply_voice_ini_patch(error)) {
 		std::fprintf(stderr, "voice_login: %s\n", error.c_str());
 		return 1;
@@ -326,6 +375,31 @@ bool mint_exchange_code(const std::wstring& master_host, const std::string& acce
 	return true;
 }
 
+bool refresh_game_exchange_code(const std::wstring& master_host, const std::string& basic_auth, std::string& error) {
+	std::string username;
+	std::string password;
+	if (!load_secret(username, username_path(), error) || !load_secret(password, password_path(), error)) {
+		wipe(username);
+		wipe(password);
+		return false;
+	}
+	std::string access_token;
+	if (!password_login(master_host, basic_auth, username, password, access_token, error)) {
+		wipe(username);
+		wipe(password);
+		return false;
+	}
+	wipe(username);
+	wipe(password);
+	std::string game_code;
+	bool minted = mint_exchange_code(master_host, access_token, game_code, error);
+	wipe(access_token);
+	if (!minted) return false;
+	bool saved = save_game_exchange_code(game_code, error);
+	wipe(game_code);
+	return saved;
+}
+
 bool enroll_ticket(const std::wstring& ticket_host, unsigned short ticket_port, const std::string& exchange_code,
 	std::vector<std::uint8_t>& ticket_bytes, voice_relay::secure::Key& relay_key, std::string& error) {
 	std::string request_body = ticket_service::json_object_single_field("exchange_code", exchange_code);
@@ -407,6 +481,14 @@ int run() {
 		wipe(password_wide);
 
 		authenticated = password_login(master_host, basic_auth, username, password, access_token, error);
+		if (authenticated) {
+			if (!save_login_credentials(username, password, error)) {
+				wipe(password);
+				wipe(access_token);
+				std::fprintf(stderr, "voice_login: could not save encrypted automatic-login credentials: %s\n", error.c_str());
+				return 1;
+			}
+		}
 		wipe(password);
 		if (authenticated) break;
 		wipe(access_token);

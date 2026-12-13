@@ -125,19 +125,17 @@ It prompts for the player's UT4 username and password (password input is
 not echoed to the console), logs in, enrolls a ticket with this service,
 and saves it via relay/ticket_store.h -- the same local, DPAPI-encrypted
 cache stub_sdk/audio_bridge.h already auto-loads on every connection
-attempt. No other change is required: once the ticket file exists, the
-voice client picks it up automatically the next time it connects, with no
-relaunch of UT4 required if it's already running and reconnecting on its
-own. There is deliberately no in-process hook into the game and no change
-to UT4MasterServer -- this tool only ever calls the same public endpoints
-the game's own login screen already calls.
+attempt. The username and password are also protected with CurrentUser DPAPI
+so the launcher can refresh the game's one-time login without prompting again.
+Plaintext credentials are never written or logged. There is deliberately no
+in-process hook into the game and no change to UT4MasterServer -- this tool
+only ever calls the same public endpoints the game's own login screen calls.
 
-voice_login.exe saves the game's own, still-unused, second exchange code with
-CurrentUser DPAPI. The "UT4 Voice Client" shortcut invokes voice_login.exe with
---launch-game, which decrypts that one-time code, passes it through the documented
-"-AUTH_LOGIN=unused -AUTH_PASSWORD=<code> -AUTH_TYPE=exchangecode" flow, and
-deletes it after UT4 starts. Later launches use UT4's remembered master-server
-session. This game login remains separate from voice-ticket enrollment.
+The "UT4 Voice Client" shortcut invokes voice_login.exe with --launch-game.
+Before every launch, it logs in with the protected credentials, mints a fresh
+exchange code, passes it through the documented "-AUTH_LOGIN=unused
+-AUTH_PASSWORD=<code> -AUTH_TYPE=exchangecode" flow, and deletes the code after
+UT4 starts. This game login remains separate from voice-ticket enrollment.
 
 Automatic deployment
 --------------------

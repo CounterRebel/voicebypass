@@ -20,17 +20,18 @@ account enrollment saves the transport credential and ticket using DPAPI.
    read as Unicode and transmitted as UTF-8 without changing those characters.
    If the master service rejects the credentials, the player gets up to three
    attempts to correct the username or password. The installer itself never
-   handles the password. voice_login.exe sends the login to the UT4 master
-   service and uses a one-time exchange code to obtain the voice ticket from
-   this project's own ticket service.
+   handles the password. voice_login.exe protects the credentials with
+   Windows DPAPI for this Windows user, then uses a one-time exchange code to
+   obtain the voice ticket from this project's own ticket service.
 6. Wait for the installer to report "Account added and credentials verified
    successfully." It reports success only after voice_login.exe exits normally
    and the newly written DPAPI-protected ticket, relay credential, and one-time
    game login are saved successfully. Click OK; the installer then closes.
-7. Start the game with the new "UT4 Voice Client" desktop shortcut. Its first
-   launch consumes the encrypted one-time game login and signs in automatically;
-   later launches use UT4's remembered master-server session. The separate
-   "UT4 Voice Account Setup" shortcut refreshes these credentials when needed.
+7. Start the game with the new "UT4 Voice Client" desktop shortcut. Before
+   every launch it silently signs in to the master server and creates a fresh
+   one-time game login, so the password does not need to be entered again.
+   The separate "UT4 Voice Account Setup" shortcut can be used to replace the
+   saved credentials if the password changes or automatic login fails.
 
 The installer extracts the UT4 game icon from the local UT4 executable when
 available. It is unofficial community software and is not affiliated with or
