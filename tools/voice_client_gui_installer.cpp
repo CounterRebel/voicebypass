@@ -7,9 +7,11 @@
 #include <commctrl.h>
 #include <sddl.h>
 #include <userenv.h>
+#include <tlhelp32.h>
 #include <string>
 #include <vector>
 #include <fstream>
+#include "client_update.h"
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "comctl32.lib")
@@ -229,7 +231,7 @@ HICON find_ut4_icon() {
 			}
 		}
 	}
-	return LoadIconW(nullptr, IDI_APPLICATION);
+	return LoadIcon(nullptr, IDI_APPLICATION);
 }
 
 void create_shortcut(const std::wstring& shortcut_path, const std::wstring& target,
@@ -321,6 +323,79 @@ bool install_game_files(HWND window) {
 	return true;
 }
 
+bool apply_client_update(const std::wstring& root, const std::wstring& package, std::wstring& error) {
+	client_update::Payload payload;
+	if (!is_valid_ut4_root(root) || !client_update::verify_package(package, error, &payload)) {
+		if (error.empty()) error = L"The update target is not a UT4 installation.";
+		return false;
+	}
+	HANDLE processes = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+	if (processes == INVALID_HANDLE_VALUE) { error = L"Could not check whether UT4 is running."; return false; }
+	PROCESSENTRY32W entry{sizeof(entry)};
+	bool running = false;
+	bool enumerated = Process32FirstW(processes, &entry) != FALSE;
+	if (enumerated) {
+		do {
+			if (_wcsicmp(entry.szExeFile, L"UE4-Win64-Shipping.exe") == 0) { running = true; break; }
+		} while (Process32NextW(processes, &entry));
+	}
+	CloseHandle(processes);
+	if (!enumerated || running) { error = L"Close UT4 before updating the voice client."; return false; }
+	const std::wstring directory = g_user_local_app_data + L"\\UT4VoiceClient";
+	if (!ensure_directory(directory)) { error = L"The installed client directory is unavailable."; return false; }
+	std::vector<std::pair<std::wstring, std::wstring>> files{
+		{L"version.dll", root + L"\\Engine\\Binaries\\Win64\\version.dll"},
+		{L"vivoxsdk_x64.dll", root + L"\\UnrealTournament\\Plugins\\NotForLicensees\\Vivox\\Binaries\\Win64\\vivoxsdk_x64.dll"}};
+	for (const auto& name : {L"voice_login.exe", L"Start-UT4Voice.ps1", L"client-release.json", L"client-release.p7s"})
+		files.emplace_back(name, directory + L"\\" + name);
+	const std::wstring suffix = L".voice-update-" + std::to_wstring(GetCurrentProcessId());
+	std::vector<bool> existed;
+	bool staged = true;
+	for (const auto& file : files) {
+		bool exists = GetFileAttributesW(file.second.c_str()) != INVALID_FILE_ATTRIBUTES;
+		existed.push_back(exists);
+		if (exists && !CopyFileW(file.second.c_str(), (file.second + suffix + L".bak").c_str(), TRUE)) {
+			staged = false;
+			break;
+		}
+		HANDLE output = CreateFileW((file.second + suffix).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (output == INVALID_HANDLE_VALUE) { staged = false; break; }
+		const auto& bytes = payload.at(file.first);
+		DWORD written = 0;
+		bool saved = WriteFile(output, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) && written == bytes.size();
+		CloseHandle(output);
+		if (!saved) { staged = false; break; }
+	}
+	bool updated = staged;
+	size_t applied = 0;
+	if (staged) {
+		for (const auto& file : files) {
+			if (!MoveFileExW((file.second + suffix).c_str(), file.second.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+				updated = false;
+				break;
+			}
+			++applied;
+		}
+	}
+	bool restored = true;
+	if (!updated) {
+		while (applied > 0) {
+			--applied;
+			const auto& destination = files[applied].second;
+			bool ok = existed[applied] ? MoveFileExW((destination + suffix + L".bak").c_str(),
+				destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE : DeleteFileW(destination.c_str()) != FALSE;
+			if (!ok) restored = false;
+		}
+		error = restored ? L"The update could not be installed. Close UT4 and retry; the previous installation was preserved." :
+			L"The update failed and could not be fully rolled back. Backup files remain beside the client files. Reinstall the client before playing.";
+	}
+	for (const auto& file : files) {
+		DeleteFileW((file.second + suffix).c_str());
+		if (restored) DeleteFileW((file.second + suffix + L".bak").c_str());
+	}
+	return updated;
+}
+
 void install(HWND window) {
 	if (SendMessageW(g_accept_check, BM_GETCHECK, 0, 0) != BST_CHECKED) {
 		show_error(window, L"Please read and agree to the disclaimer before installing.");
@@ -344,6 +419,11 @@ void install(HWND window) {
 		show_error(window, L"voice_login.exe is missing next to this installer. Extract the complete installer package and try again.");
 		return;
 	}
+	std::wstring package_error;
+	if (!client_update::verify_package(module_directory(), package_error)) {
+		show_error(window, package_error.c_str());
+		return;
+	}
 	if (!install_game_files(window)) return;
 	g_install_dir = g_user_local_app_data + L"\\UT4VoiceClient";
 	g_login_path = g_install_dir + L"\\voice_login.exe";
@@ -355,6 +435,12 @@ void install(HWND window) {
 		show_error(window, L"Could not install voice_login.exe. Check that your security software is not blocking the package and try again.");
 		set_status(L"Installation failed.");
 		return;
+	}
+	for (const auto& name : {L"Start-UT4Voice.ps1", L"client-release.json", L"client-release.p7s"}) {
+		if (!copy_file(module_directory() + L"\\" + name, g_install_dir + L"\\" + name)) {
+			show_error(window, L"Could not install the automatic updater. Installation is incomplete.");
+			return;
+		}
 	}
 	if (!write_voice_ini_patch_script(g_install_dir + L"\\Ensure-Voice-Ini.ps1")) {
 		EnableWindow(g_install_button, TRUE);
@@ -558,10 +644,23 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
 		return 1;
 	}
 
+	int argument_count = 0;
+	LPWSTR* arguments = CommandLineToArgvW(GetCommandLineW(), &argument_count);
+	if (arguments && argument_count == 3 && std::wstring(arguments[1]) == L"--update") {
+		std::wstring error;
+		bool updated = apply_client_update(arguments[2], module_directory(), error);
+		LocalFree(arguments);
+		if (!updated) show_error(nullptr, error.c_str());
+		CloseHandle(g_interactive_user_token);
+		CoUninitialize();
+		return updated ? 0 : 1;
+	}
+	if (arguments) LocalFree(arguments);
+
 	WNDCLASSW window_class{};
 	window_class.lpfnWndProc = window_proc;
 	window_class.hInstance = instance;
-	window_class.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+	window_class.hCursor = LoadCursor(nullptr, IDC_ARROW);
 	window_class.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
 	window_class.lpszClassName = L"UT4VoiceClientGuiInstaller";
 	RegisterClassW(&window_class);

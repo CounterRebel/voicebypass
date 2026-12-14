@@ -28,11 +28,17 @@ account enrollment saves the transport credential and ticket using DPAPI.
    and the newly written DPAPI-protected ticket, relay credential, and one-time
    game login are saved successfully. Click OK; the installer then closes.
 7. Start the game with the new "UT4 Voice Client" desktop shortcut. Before
-   every launch it silently signs in to the master server and creates a fresh
-   one-time game login, so the password does not need to be entered again.
-   If automatic login is unavailable, the launcher explains the problem and
-   offers to start UT4 anyway. Use the separate "UT4 Voice Account Setup"
+   every launch it silently signs in, renews the voice ticket and relay
+   credential, then creates a separate fresh one-time game login. The password
+   does not need to be entered again when the six-hour voice ticket expires.
+   If renewal fails, the launcher warns that voice may be unavailable and
+   offers to start UT4 without automatic login. Use the "UT4 Voice Account Setup"
    shortcut to replace missing or outdated saved credentials.
+8. The same shortcut checks the latest stable GitHub release before starting
+   UT4. New signed client releases install automatically; approve Windows'
+   administrator prompt when game DLLs need updating. Account credentials are
+   preserved. Updates are never applied while UT4 is running. An unavailable
+   update service displays a warning and lets you start the installed version.
 
 The installer extracts the UT4 game icon from the local UT4 executable when
 available. It is unofficial community software and is not affiliated with or

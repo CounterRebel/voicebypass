@@ -17,8 +17,8 @@
 //      -AUTH_LOGIN=unused -AUTH_PASSWORD=<code> -AUTH_TYPE=exchangecode
 //
 // After the initial setup, the username and password are protected with
-// Windows DPAPI for this Windows user. The launcher uses them only in memory
-// to mint a fresh one-time game code before each UT4 launch; plaintext
+// Windows DPAPI for this Windows user. Before each UT4 launch, the launcher
+// renews the voice ticket, then mints a separate one-time game code. Plaintext
 // credentials are never written or logged.
 //
 // Build (same pattern as the rest of relay/ and ticket_service/, no CMake
@@ -277,7 +277,8 @@ bool apply_voice_ini_patch(std::string& error) {
 	return true;
 }
 
-bool refresh_game_exchange_code(const std::wstring& master_host, const std::string& basic_auth, std::string& error);
+bool refresh_login(const std::wstring& master_host, const std::string& basic_auth, std::string& error);
+bool renew_voice_ticket(const std::wstring& master_host, const std::string& access_token, std::string& error);
 
 int launch_game(const std::wstring& game_path) {
 	if (GetFileAttributesW(game_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
@@ -288,9 +289,11 @@ int launch_game(const std::wstring& game_path) {
 	const std::wstring master_host = widen(env_or("VIVOX_MASTER_HOST", "master-ut4.timiimit.com"));
 	const std::string basic_auth = env_or("VIVOX_CLIENT_BASIC_AUTH",
 		"Basic MzRhMDJjZjhmNDQxNGUyOWIxNTkyMTg3NmRhMzZmOWE6ZGFhZmJjY2M3Mzc3NDUwMzlkZmZlNTNkOTRmYzc2Y2Y=");
-	if (!refresh_game_exchange_code(master_host, basic_auth, error)) {
-		std::wstring message = L"Automatic master-server login is not available:\n\n" + widen(error) +
-			L"\n\nRun 'UT4 Voice Account Setup' to enable automatic login.\n\nLaunch UT4 anyway?";
+	const bool refreshed = refresh_login(master_host, basic_auth, error);
+	if (!refreshed) {
+		std::wstring message = L"Automatic game/voice login could not be refreshed:\n\n" + widen(error) +
+			L"\n\nVoice chat may be unavailable. Check your connection or run 'UT4 Voice Account Setup'."
+			L"\n\nLaunch UT4 without automatic login?";
 		if (MessageBoxW(nullptr, message.c_str(), L"UT4 Voice Client", MB_YESNO | MB_ICONWARNING) != IDYES)
 			return 1;
 		error.clear();
@@ -305,7 +308,7 @@ int launch_game(const std::wstring& game_path) {
 		std::fprintf(stderr, "voice_login: could not resolve the game exchange-code path\n");
 		return 1;
 	}
-	const bool code_file_exists = GetFileAttributesA(code_path.c_str()) != INVALID_FILE_ATTRIBUTES;
+	const bool code_file_exists = refreshed && GetFileAttributesA(code_path.c_str()) != INVALID_FILE_ATTRIBUTES;
 	std::vector<std::uint8_t> code_bytes;
 	error.clear();
 	if (code_file_exists && !voice_relay::TicketStore::load(code_bytes, error, code_path)) {
@@ -380,7 +383,7 @@ bool mint_exchange_code(const std::wstring& master_host, const std::string& acce
 	return true;
 }
 
-bool refresh_game_exchange_code(const std::wstring& master_host, const std::string& basic_auth, std::string& error) {
+bool refresh_login(const std::wstring& master_host, const std::string& basic_auth, std::string& error) {
 	std::string username;
 	std::string password;
 	if (!load_secret(username, username_path(), error) || !load_secret(password, password_path(), error)) {
@@ -396,6 +399,10 @@ bool refresh_game_exchange_code(const std::wstring& master_host, const std::stri
 	}
 	wipe(username);
 	wipe(password);
+	if (!renew_voice_ticket(master_host, access_token, error)) {
+		wipe(access_token);
+		return false;
+	}
 	std::string game_code;
 	bool minted = mint_exchange_code(master_host, access_token, game_code, error);
 	wipe(access_token);
@@ -435,6 +442,54 @@ bool enroll_ticket(const std::wstring& ticket_host, unsigned short ticket_port, 
 	return true;
 }
 
+bool renew_voice_ticket(const std::wstring& master_host, const std::string& access_token, std::string& error) {
+	std::string enroll_code;
+	if (!mint_exchange_code(master_host, access_token, enroll_code, error)) {
+		error = "could not obtain the voice enrollment code: " + error;
+		return false;
+	}
+	const std::wstring ticket_host = widen(env_or("VIVOX_TICKET_HOST", kDefaultTicketHost));
+	const unsigned short ticket_port = env_port_or("VIVOX_TICKET_PORT", 443);
+	std::vector<std::uint8_t> ticket_bytes;
+	voice_relay::secure::Key relay_key{};
+	bool enrolled = enroll_ticket(ticket_host, ticket_port, enroll_code, ticket_bytes, relay_key, error);
+	wipe(enroll_code);
+	if (!enrolled) {
+		SecureZeroMemory(relay_key.data(), relay_key.size());
+		error = "voice ticket enrollment failed: " + error;
+		return false;
+	}
+
+	const std::string key_path = voice_relay::secure::enrolled_key_path();
+	std::vector<std::uint8_t> relay_key_bytes(relay_key.begin(), relay_key.end());
+	bool key_saved = !key_path.empty() && voice_relay::TicketStore::save(relay_key_bytes, error, key_path);
+	SecureZeroMemory(relay_key.data(), relay_key.size());
+	SecureZeroMemory(relay_key_bytes.data(), relay_key_bytes.size());
+	if (!key_saved) {
+		if (key_path.empty()) error = "could not resolve the relay credential path";
+		error = "could not save automatic relay credentials: " + error;
+		return false;
+	}
+	if (!voice_relay::TicketStore::save(ticket_bytes, error)) {
+		error = "could not save voice ticket: " + error;
+		return false;
+	}
+
+	std::vector<std::uint8_t> verified_key;
+	std::vector<std::uint8_t> verified_ticket;
+	bool verified = voice_relay::TicketStore::load(verified_key, error, key_path) &&
+		verified_key.size() == voice_relay::secure::Key{}.size() &&
+		voice_relay::TicketStore::load(verified_ticket, error) && verified_ticket == ticket_bytes;
+	if (!verified_key.empty()) SecureZeroMemory(verified_key.data(), verified_key.size());
+	if (!verified_ticket.empty()) SecureZeroMemory(verified_ticket.data(), verified_ticket.size());
+	if (!verified) {
+		if (error.empty()) error = "cached credentials do not match the enrollment response";
+		error = "saved voice credentials could not be verified: " + error;
+		return false;
+	}
+	return true;
+}
+
 // Keeps the console open with a visible message until the user presses a
 // key, so the GUI installer's CREATE_NEW_CONSOLE window doesn't vanish the
 // instant this process exits -- without this, any error printed just above
@@ -452,9 +507,6 @@ void pause_before_exit() {
 }
 
 int run() {
-	std::string ticket_host_utf8 = env_or("VIVOX_TICKET_HOST", kDefaultTicketHost);
-	std::wstring ticket_host = widen(ticket_host_utf8);
-	unsigned short ticket_port = env_port_or("VIVOX_TICKET_PORT", 443);
 	std::wstring master_host = widen(env_or("VIVOX_MASTER_HOST", "master-ut4.timiimit.com"));
 	std::string basic_auth = env_or("VIVOX_CLIENT_BASIC_AUTH",
 		"Basic MzRhMDJjZjhmNDQxNGUyOWIxNTkyMTg3NmRhMzZmOWE6ZGFhZmJjY2M3Mzc3NDUwMzlkZmZlNTNkOTRmYzc2Y2Y=");
@@ -517,57 +569,19 @@ int run() {
 		return 1;
 	}
 
-	std::string enroll_code;
-	if (!mint_exchange_code(master_host, access_token, enroll_code, error)) {
+	if (!renew_voice_ticket(master_host, access_token, error)) {
 		wipe(access_token);
-		std::fprintf(stderr, "voice_login: could not obtain the enrollment exchange code: %s\n", error.c_str());
-		return 1;
-	}
-
-	std::vector<std::uint8_t> ticket_bytes;
-	voice_relay::secure::Key relay_key{};
-	if (!enroll_ticket(ticket_host, ticket_port, enroll_code, ticket_bytes, relay_key, error)) {
-		wipe(access_token);
-		SecureZeroMemory(relay_key.data(), relay_key.size());
-		std::fprintf(stderr, "voice_login: ticket enrollment failed: %s\n", error.c_str());
+		std::fprintf(stderr, "voice_login: %s\n", error.c_str());
 		return 1;
 	}
 
 	std::string game_code;
 	if (!mint_exchange_code(master_host, access_token, game_code, error)) {
 		wipe(access_token);
-		SecureZeroMemory(relay_key.data(), relay_key.size());
 		std::fprintf(stderr, "voice_login: could not obtain the game exchange code: %s\n", error.c_str());
 		return 1;
 	}
 	wipe(access_token);
-	const std::string key_path = voice_relay::secure::enrolled_key_path();
-	std::vector<std::uint8_t> relay_key_bytes(relay_key.begin(), relay_key.end());
-	bool key_saved = !key_path.empty() && voice_relay::TicketStore::save(relay_key_bytes, error, key_path);
-	SecureZeroMemory(relay_key.data(), relay_key.size());
-	SecureZeroMemory(relay_key_bytes.data(), relay_key_bytes.size());
-	if (!key_saved) {
-		std::fprintf(stderr, "voice_login: could not save automatic relay credentials: %s\n", error.c_str());
-		return 1;
-	}
-	if (!voice_relay::TicketStore::save(ticket_bytes, error)) {
-		std::fprintf(stderr, "voice_login: could not save ticket: %s\n", error.c_str());
-		return 1;
-	}
-
-	std::vector<std::uint8_t> verified_key;
-	std::vector<std::uint8_t> verified_ticket;
-	bool verified = voice_relay::TicketStore::load(verified_key, error, key_path) &&
-		verified_key.size() == voice_relay::secure::Key{}.size() &&
-		voice_relay::TicketStore::load(verified_ticket, error) &&
-		verified_ticket.size() == voice_relay::Ticket::encoded_size;
-	if (!verified_key.empty()) SecureZeroMemory(verified_key.data(), verified_key.size());
-	if (!verified_ticket.empty()) SecureZeroMemory(verified_ticket.data(), verified_ticket.size());
-	if (!verified) {
-		if (error.empty()) error = "cached credentials have unexpected sizes";
-		std::fprintf(stderr, "voice_login: saved credentials could not be verified: %s\n", error.c_str());
-		return 1;
-	}
 	if (!save_game_exchange_code(game_code, error)) {
 		wipe(game_code);
 		std::fprintf(stderr, "voice_login: could not save the one-time game login: %s\n", error.c_str());
@@ -580,10 +594,36 @@ int run() {
 	return 0;
 }
 
+int launch_with_updates(const std::wstring& game_path) {
+	const std::string script = client_data_path("Start-UT4Voice.ps1");
+	if (script.empty() || GetFileAttributesA(script.c_str()) == INVALID_FILE_ATTRIBUTES ||
+		game_path.find(L'"') != std::wstring::npos) {
+		MessageBoxW(nullptr, L"The automatic updater is missing or the game path is invalid. Reinstall the complete UT4 Voice Client package.",
+			L"UT4 Voice Client", MB_OK | MB_ICONERROR);
+		return 1;
+	}
+	std::wstring command = L"powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" +
+		widen(script) + L"\" -GamePath \"" + game_path + L"\" -WaitForProcess " + std::to_wstring(GetCurrentProcessId());
+	std::vector<wchar_t> arguments(command.begin(), command.end());
+	arguments.push_back(L'\0');
+	STARTUPINFOW startup{sizeof(startup)};
+	PROCESS_INFORMATION process{};
+	if (!CreateProcessW(nullptr, arguments.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+		nullptr, nullptr, &startup, &process)) {
+		MessageBoxW(nullptr, L"Windows could not start the automatic updater. UT4 was not launched.",
+			L"UT4 Voice Client", MB_OK | MB_ICONERROR);
+		return 1;
+	}
+	CloseHandle(process.hThread);
+	CloseHandle(process.hProcess);
+	return 0;
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-	if (argc == 3 && std::wstring(argv[1]) == L"--launch-game") return launch_game(argv[2]);
+	if (argc == 3 && std::wstring(argv[1]) == L"--launch-game") return launch_with_updates(argv[2]);
+	if (argc == 3 && std::wstring(argv[1]) == L"--launch-game-ready") return launch_game(argv[2]);
 	if (argc != 1) {
 		std::fprintf(stderr, "Usage: voice_login.exe [--launch-game <UT4 executable>]\n");
 		return 1;

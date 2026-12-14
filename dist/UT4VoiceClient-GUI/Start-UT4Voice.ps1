@@ -1,0 +1,146 @@
+param(
+	[string]$GamePath,
+	[int]$WaitForProcess = 0
+)
+
+$ErrorActionPreference = 'Stop'
+$PublisherThumbprint = '75124CE39DA8C5ADCA4D2A9A2BB969F418B1B661'
+$PayloadFiles = @('voice_login.exe', 'version.dll', 'vivoxsdk_x64.dll', 'UT4VoiceClient-GUI-Installer.exe', 'Start-UT4Voice.ps1')
+$PackageFiles = $PayloadFiles + @('client-release.json', 'client-release.p7s')
+
+function Read-VerifiedManifest([string]$Directory) {
+	Add-Type -AssemblyName System.Security
+	$content = [IO.File]::ReadAllBytes((Join-Path $Directory 'client-release.json'))
+	$signature = [IO.File]::ReadAllBytes((Join-Path $Directory 'client-release.p7s'))
+	$cms = New-Object Security.Cryptography.Pkcs.SignedCms -ArgumentList @(
+		(New-Object Security.Cryptography.Pkcs.ContentInfo -ArgumentList (,$content)), $true)
+	$cms.Decode($signature)
+	$cms.CheckSignature($true)
+	if ($cms.SignerInfos.Count -ne 1 -or $cms.SignerInfos[0].Certificate.Thumbprint -ne $PublisherThumbprint) {
+		throw 'The update was not signed by the expected publisher.'
+	}
+	$manifest = [Text.Encoding]::UTF8.GetString($content) | ConvertFrom-Json
+	$null = [version]$manifest.version
+	foreach ($name in $PayloadFiles) {
+		if ($manifest.$name -notmatch '^[A-F0-9]{64}$') { throw "Missing signed hash for $name" }
+	}
+	return $manifest
+}
+
+function Test-UpdatePackage([string]$Directory) {
+	$manifest = Read-VerifiedManifest $Directory
+	foreach ($name in $PayloadFiles) {
+		if ((Get-FileHash -LiteralPath (Join-Path $Directory $name) -Algorithm SHA256).Hash -ne $manifest.$name) {
+			throw "Update hash mismatch: $name"
+		}
+	}
+	return $manifest
+}
+
+function Expand-UpdatePackage([string]$Archive, [string]$Destination) {
+	Add-Type -AssemblyName System.IO.Compression.FileSystem
+	$zip = [IO.Compression.ZipFile]::OpenRead($Archive)
+	try {
+		if ($zip.Entries.Count -ne $PackageFiles.Count) { throw 'Unexpected update archive contents.' }
+		$names = @{}
+		foreach ($entry in $zip.Entries) {
+			if ($entry.FullName -cnotin $PackageFiles -or $names.ContainsKey($entry.FullName) -or
+				$entry.Length -le 0 -or $entry.Length -gt 64MB) {
+				throw 'Unsafe or unexpected update archive entry.'
+			}
+			$names[$entry.FullName] = $true
+		}
+		$null = New-Item -ItemType Directory -Path $Destination
+		foreach ($entry in $zip.Entries) {
+			[IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $Destination $entry.FullName))
+		}
+	} finally { $zip.Dispose() }
+}
+
+function Install-LatestRelease([string]$InstalledDirectory, [string]$Executable) {
+	$current = Read-VerifiedManifest $InstalledDirectory
+	[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+	$headers = @{ 'User-Agent' = 'UT4VoiceClient-Updater'; 'Accept' = 'application/vnd.github+json' }
+	$release = Invoke-RestMethod -Uri 'https://api.github.com/repos/CounterRebel/voicebypass-installer/releases/latest' -Headers $headers -TimeoutSec 15
+	if ($release.draft -or $release.prerelease) { throw 'GitHub returned an unpublished or prerelease update.' }
+	$assets = @($release.assets | Where-Object { $_.name -ceq 'UT4VoiceClient-update.zip' })
+	if ($assets.Count -eq 0) { return }
+	if ($assets.Count -ne 1) { throw 'The release has ambiguous update assets.' }
+	$asset = $assets[0]
+	$url = [uri]$asset.browser_download_url
+	if ($url.Scheme -ne 'https' -or $url.Host -ne 'github.com' -or
+		-not $url.AbsolutePath.StartsWith('/CounterRebel/voicebypass-installer/releases/download/', [StringComparison]::Ordinal) -or
+		$asset.size -le 0 -or $asset.size -gt 100MB) {
+		throw 'Unexpected update download URL or size.'
+	}
+	$identity = '{0}/{1}/{2}' -f $release.id, $asset.id, $asset.updated_at
+	$statePath = Join-Path $InstalledDirectory 'update-state.json'
+	if (Test-Path -LiteralPath $statePath) {
+		$state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+		if ($state.asset -eq $identity -and $state.version -eq $current.version) { return }
+	}
+	$staging = Join-Path $InstalledDirectory ('update-' + [guid]::NewGuid().ToString('N'))
+	$null = New-Item -ItemType Directory -Path $staging
+	try {
+		$archive = Join-Path $staging 'update.zip'
+		Invoke-WebRequest -UseBasicParsing -Uri $url.AbsoluteUri -OutFile $archive -TimeoutSec 120 -Headers $headers
+		if ((Get-Item -LiteralPath $archive).Length -ne $asset.size) { throw 'The update download is incomplete.' }
+		$package = Join-Path $staging 'package'
+		Expand-UpdatePackage $archive $package
+		$candidate = Test-UpdatePackage $package
+		if ([version]$candidate.version -gt [version]$current.version) {
+			$root = [IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $Executable) '..\..\..'))
+			$installer = Join-Path $package 'UT4VoiceClient-GUI-Installer.exe'
+			$process = Start-Process -FilePath $installer -ArgumentList @('--update', ('"' + $root + '"')) -Verb RunAs -Wait -PassThru
+			if ($process.ExitCode -ne 0) { throw "The update installer failed (exit $($process.ExitCode))." }
+			$installed = Read-VerifiedManifest $InstalledDirectory
+			if ($installed.version -ne $candidate.version) { throw 'The installed update version was not verified.' }
+			$current = $installed
+		}
+		@{ asset = $identity; version = $current.version } | ConvertTo-Json | Set-Content -LiteralPath $statePath -Encoding UTF8
+	} finally {
+		Remove-Item -LiteralPath $staging -Recurse -Force
+	}
+}
+
+function Start-VoiceClient {
+	Add-Type -AssemblyName System.Windows.Forms
+	$directory = $PSScriptRoot
+	$log = Join-Path $directory 'update.log'
+	$mutex = New-Object Threading.Mutex($false, 'Local\UT4VoiceClient-Update')
+	$owned = $false
+	try {
+		$owned = $mutex.WaitOne(0)
+		if (-not $owned) { throw 'UT4 Voice Client is already starting or updating.' }
+		if ($WaitForProcess -gt 0) {
+			$parent = Get-Process -Id $WaitForProcess -ErrorAction SilentlyContinue
+			if ($parent -and -not $parent.WaitForExit(30000)) { throw 'The previous launcher did not exit before the update.' }
+		}
+		if (-not (Test-Path -LiteralPath $GamePath -PathType Leaf) -or
+			[IO.Path]::GetFileName($GamePath) -ne 'UE4-Win64-Shipping.exe' -or $GamePath.Contains('"')) {
+			throw 'The UT4 executable path is invalid.'
+		}
+		$running = @(Get-Process -Name 'UE4-Win64-Shipping' -ErrorAction SilentlyContinue)
+		if ($running.Count -gt 0) { throw 'Close UT4 before starting or updating the voice client.' }
+		try {
+			Install-LatestRelease $directory $GamePath
+			Add-Content -LiteralPath $log -Value ("{0:u} Update check completed." -f [datetime]::Now)
+		} catch {
+			Add-Content -LiteralPath $log -Value ("{0:u} Update failed: {1}" -f [datetime]::Now, $_.Exception.Message)
+			$answer = [Windows.Forms.MessageBox]::Show(
+				"The voice client could not check for or install updates:`n`n$($_.Exception.Message)`n`nStart the installed version anyway?",
+				'UT4 Voice Client update', 'YesNo', 'Warning')
+			if ($answer -ne 'Yes') { return }
+		}
+		$launcher = Join-Path $directory 'voice_login.exe'
+		$null = Start-Process -FilePath $launcher -ArgumentList @('--launch-game-ready', ('"' + $GamePath + '"')) -WindowStyle Hidden
+	} catch {
+		Add-Content -LiteralPath $log -Value ("{0:u} Startup failed: {1}" -f [datetime]::Now, $_.Exception.Message)
+		$null = [Windows.Forms.MessageBox]::Show($_.Exception.Message, 'UT4 Voice Client', 'OK', 'Error')
+	} finally {
+		if ($owned) { $mutex.ReleaseMutex() }
+		$mutex.Dispose()
+	}
+}
+
+if ($MyInvocation.InvocationName -ne '.') { Start-VoiceClient }

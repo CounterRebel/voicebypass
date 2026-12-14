@@ -126,16 +126,50 @@ not echoed to the console), logs in, enrolls a ticket with this service,
 and saves it via relay/ticket_store.h -- the same local, DPAPI-encrypted
 cache stub_sdk/audio_bridge.h already auto-loads on every connection
 attempt. The username and password are also protected with CurrentUser DPAPI
-so the launcher can refresh the game's one-time login without prompting again.
+so the launcher can renew the voice ticket and game login without prompting again.
 Plaintext credentials are never written or logged. There is deliberately no
 in-process hook into the game and no change to UT4MasterServer -- this tool
 only ever calls the same public endpoints the game's own login screen calls.
 
 The "UT4 Voice Client" shortcut invokes voice_login.exe with --launch-game.
-Before every launch, it logs in with the protected credentials, mints a fresh
-exchange code, passes it through the documented "-AUTH_LOGIN=unused
--AUTH_PASSWORD=<code> -AUTH_TYPE=exchangecode" flow, and deletes the code after
-UT4 starts. This game login remains separate from voice-ticket enrollment.
+Before every launch, it logs in with the protected credentials, enrolls and
+saves a fresh voice ticket and transport credential, then mints a separate
+fresh game exchange code. Enrollment must finish before the game code is
+created, since only one exchange code can be active. It passes the game code
+through the documented "-AUTH_LOGIN=unused -AUTH_PASSWORD=<code>
+-AUTH_TYPE=exchangecode" flow and deletes it after UT4 starts. A renewal failure
+is shown explicitly; an optional game-only launch never reuses a stale code.
+
+Client release publishing
+-------------------------
+Build and sign a client release with an increasing four-part package version:
+
+    powershell -File tools\Build-VoiceClient.ps1 -Version 2026.12.14.1
+
+The publisher signing certificate/private key must be available in the user's
+certificate store. The build reuses the already built voice DLLs in
+ dist\UT4VoiceClient-GUI; rebuild those first if their sources changed.
+Publish dist\UT4VoiceClient-GUI.zip as the normal full installer package and
+ dist\UT4VoiceClient-update.zip (keep this exact asset name) on the same stable
+release in CounterRebel/voicebypass-installer. Drafts/prereleases are excluded.
+Do not overwrite a package version; increase it for every new payload.
+The updater checks on each launch, validates the detached CMS publisher
+signature and SHA-256 hashes, refuses downgrades, and invokes the installer
+in --update mode. The elevated installer independently verifies the same
+signature and hashes and rolls back replacements on failure. No machine-wide
+certificate trust is added. Only bundled program files are updated; saved
+accounts and server settings are preserved. Windows can still require UAC.
+Existing installations need this updater-capable package installed once.
+No update is installed mid-game. This does not renew tickets in an already
+running session; restart UT4 to renew a ticket after a long session.
+
+Regression tests (offline, temporary files only):
+
+    cl /nologo /EHsc /std:c++17 tools\voice_login_test.cpp /Fe:build\voice_login_test.exe
+    build\voice_login_test.exe
+    powershell -File tools\Test-ClientUpdate.ps1
+    cl /nologo /EHsc /std:c++17 /DUNICODE /D_UNICODE tools\client_update_test.cpp /Fe:build\client_update_test.exe
+    build\client_update_test.exe dist\UT4VoiceClient-GUI
 
 Automatic deployment
 --------------------
