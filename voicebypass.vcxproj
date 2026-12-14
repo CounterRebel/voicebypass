@@ -49,10 +49,12 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <None Include="tools\client_update_test.cpp" />
+    <None Include="tools\voice_login_test.cpp" />
     <None Include="dist\UT4VoiceServer-Automatic\Manage-VoiceBans.ps1" />
     <None Include="relay\automatic_auth_test.cpp" />
-    <None      Include="relay\ban_integration_test.cpp" />
-    <None      Include="relay\ban_list_test.cpp" />
+    <None Include="relay\ban_integration_test.cpp" />
+    <None Include="relay\ban_list_test.cpp" />
     <ClCompile Include="src\core.cpp" />
     <ClCompile Include="src\d3d_overlay.cpp" />
     <ClCompile Include="src\hooks.cpp" />
@@ -69,7 +71,10 @@
     <None Include="src\client_installer.cpp" />
     <None Include="src\installer_client.cpp" />
     <None Include="src\local_team_state_test.cpp" />
+    <None Include="tools\Build-VoiceClient.ps1" />
     <None Include="tools\dump_inspect.cpp" />
+    <None Include="tools\Start-UT4Voice.ps1" />
+    <None Include="tools\Test-ClientUpdate.ps1" />
     <None Include="tools\voice_client_gui_installer.cpp" />
     <None Include="tools\voice_login.cpp" />
     <!-- Standalone unit/integration tests built and run through their own CMake
@@ -138,6 +143,7 @@
     <Text Include="session-state\files\master-server-package\README-simple.txt" />
     <Text Include="session-state\files\master-server-package\README.txt" />
     <Text Include="session-state\files\to-share-with-timiimit\README.txt" />
+    <Text Include="session-state\files\VPS-Server-Commands.txt" />
     <Text Include="stub_sdk\CMakeLists.txt" />
     <Text Include="stub_sdk\README.txt" />
     <Text Include="ticket_service\README.txt" />
@@ -175,12 +181,7 @@
     <ClInclude Include="ticket_service\text_util.h" />
     <ClInclude Include="ticket_service\winhttp_master_client.h" />
     <ClInclude Include="ticket_service\winhttp_request.h" />
-  </ItemGroup>
-  <ItemGroup>
-    <Manifest Include="tools\voice_client_gui_installer.manifest" />
-  </ItemGroup>
-  <ItemGroup>
-    <ResourceCompile Include="tools\voice_client_gui_installer_manifest.rc" />
+    <ClInclude Include="tools\client_update.h" />
   </ItemGroup>
   <PropertyGroup>
     <LocalDebuggerCommand>C:\Program Files\UnrealTournament\Engine\Binaries\Win64\UE4-Win64-Shipping.exe</LocalDebuggerCommand>
