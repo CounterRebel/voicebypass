@@ -30,6 +30,17 @@ several critical usability fixes:
 - The security unit tests and socket integration tests pass.
 - Separate player and relay-host packages are available under
   `session-state/files/`.
+- A relay host with a directly reachable TCP port is live and has been
+  verified reachable for client testing.
+- The client now renews both the game login and the voice relay ticket on
+  every launch, fixing a bug where voice chat silently stopped working once
+  the relay ticket expired (roughly every 6 hours).
+- The client installer package can now update itself automatically: it
+  checks for new signed releases on launch, verifies a code-signed manifest
+  and per-file hashes before installing, and rolls back cleanly if anything
+  fails. Saved account credentials are preserved across updates, and updates
+  never touch files while UT4 is running. See
+  `voicebypass-installer`'s README for player-facing details.
 
 This is still an experimental project. It has been tested locally, but it has
 not yet completed a broad public multiplayer test.
@@ -82,10 +93,11 @@ build and test commands.
 
 ## What still needs to be done
 
-1. **Final external validation**
-   Run a live external test with the updated PTT, per-player mute, and room/team
-   scoping behavior to verify the user experience matches expectations in a real
-   UT4 match.
+1. **Real two-player live voice verification**
+   A live end-to-end launch (ticket renewal, relay connection, game start) has
+   been confirmed for a single client. A real two-player (or more) in-match
+   voice test — PTT, per-player mute, and room/team scoping between separate
+   accounts — is still outstanding.
 
 2. **Master-server/admin review**
    Timiimit or another administrator of the UT4 master-server infrastructure
@@ -93,24 +105,21 @@ build and test commands.
    reachable infrastructure. The relay is a separate process; it does not
    need to be embedded in the master-server web application.
 
-3. **Reachable relay host**
-   A host with a directly reachable TCP port is needed for testing outside a
-   local network. A normal Cloudflare-proxied website hostname cannot carry
-   this raw TCP relay connection. A direct IP or DNS-only hostname is needed.
-
-4. **Wider multiplayer testing**
+3. **Wider multiplayer testing**
    Test several players at once, different network types, firewall setups,
    reconnects, key failures, channel changes, device selection, push-to-talk,
    and long-running sessions.
 
-5. **Packaging and support hardening**
-   Improve automatic configuration, diagnostics, recovery after relay failure,
-   key rotation procedures, and installation/rollback experience.
+4. **Further support hardening**
+   Automatic update delivery, credential renewal, and install/update
+   rollback are now implemented (see `voicebypass-installer` README). Still
+   needed: deeper diagnostics, recovery after relay failure, and a key
+   rotation procedure for `VIVOX_RELAY_KEY`.
 
-6. **Production decisions**
+5. **Production decisions**
    Before public release, decide who operates the relay, how access is granted,
-   how abuse is handled, how updates are distributed, and whether the project
-   remains closed or opens selected components.
+   how abuse is handled, and whether the project remains closed or opens
+   selected components.
 
 ## Contributing and access
 
