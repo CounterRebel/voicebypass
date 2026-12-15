@@ -40,6 +40,10 @@ account enrollment saves the transport credential and ticket using DPAPI.
    preserved. Updates are never applied while UT4 is running. An unavailable
    update service displays a warning and lets you start the installed version.
 
+In deathmatch, voice and speaking indicators are shared with players in the
+same match. Team modes remain team-scoped. Push-to-talk and player mute still
+apply.
+
 The installer extracts the UT4 game icon from the local UT4 executable when
 available. It is unofficial community software and is not affiliated with or
 endorsed by Epic Games, Unreal Tournament, or Vivox.

@@ -214,6 +214,7 @@ std::wstring g_live_display_name;
 std::string g_own_party_id;
 LONG g_live_speaker_color = vb_mic_overlay::color_unknown;
 ULONGLONG g_live_match_room_changed_tick = 0;
+bool g_live_free_for_all = false;
 bool g_ignore_initial_open_mic_sync = false;
 stub_sdk::MatchColorTracker g_match_color_tracker;
 stub_sdk::MatchRoomTracker g_match_room_tracker;
@@ -258,11 +259,12 @@ void scanLogChunkForName(const std::string& chunk) {
 		g_match_room_tracker.on_load_map(line);
 		roomUpdated = true;
 		const bool newRoom = g_match_room_tracker.room() != previousRoom;
-		if (newRoom) {
-			std::lock_guard<Win32Lock> guard(g_live_name_lock);
-			g_live_match_room_changed_tick = GetTickCount64();
-		}
-		const auto matchColor = g_match_color_tracker.on_load_map(line);
+		const bool wasFreeForAll = g_match_color_tracker.free_for_all();
+		const auto matchColor = g_match_color_tracker.on_load_map(line, newRoom);
+		const bool freeForAll = g_match_color_tracker.free_for_all();
+		std::lock_guard<Win32Lock> guard(g_live_name_lock);
+		if (newRoom) g_live_match_room_changed_tick = GetTickCount64();
+		g_live_free_for_all = freeForAll;
 		// A genuinely new match/server room may legitimately have no team
 		// assigned yet, so resetting to unknown there is correct. But a later
 		// LoadMap line within the SAME continuing match/room (e.g. a
@@ -273,12 +275,11 @@ void scanLogChunkForName(const std::string& chunk) {
 		// be recovered for the rest of the match -- which fails closed at
 		// the relay and silences voice to everyone, not just the wrong team.
 		if (matchColor != stub_sdk::MatchColor::unchanged &&
-			(matchColor != stub_sdk::MatchColor::unknown || newRoom)) {
+			(matchColor != stub_sdk::MatchColor::unknown || newRoom || wasFreeForAll)) {
 			LONG color = vb_mic_overlay::color_unknown;
 			if (matchColor == stub_sdk::MatchColor::yellow) color = vb_mic_overlay::color_yellow;
 			else if (matchColor == stub_sdk::MatchColor::red) color = vb_mic_overlay::color_red;
 			else if (matchColor == stub_sdk::MatchColor::blue) color = vb_mic_overlay::color_blue;
-			std::lock_guard<Win32Lock> guard(g_live_name_lock);
 			g_live_speaker_color = color;
 		}
 		pos = end;
@@ -415,32 +416,27 @@ LONG resolveWireSpeakerColor() {
 	}
 	LONG logColor;
 	ULONGLONG roomChangedTick;
+	bool freeForAll;
 	{
 		std::lock_guard<Win32Lock> guard(g_live_name_lock);
 		logColor = g_live_speaker_color;
 		roomChangedTick = g_live_match_room_changed_tick;
+		freeForAll = g_live_free_for_all;
 	}
 
-	// The overlay observes the authoritative local PlayerState directly. It
-	// must win over the announcer/log parser: that parser often reports only
-	// the first side seen in a match, so its cached value becomes stale after a
-	// second team switch and would make the relay route audio to the wrong team.
+	// In team games the live PlayerState wins over the potentially stale log.
+	// Explicit deathmatch mode instead routes everyone in the room together.
 	ensureMicOverlayMappingOpen();
+	LONG liveColor = vb_mic_overlay::color_unknown;
+	bool liveTeamFresh = false;
 	if (g_mic_overlay_state) {
 		const LONGLONG updated = InterlockedCompareExchange64(
 			&g_mic_overlay_state->localTeamUpdatedTick, 0, 0);
-		const LONG liveColor = g_mic_overlay_state->speakers[0].color;
-		if (updated != 0 && static_cast<ULONGLONG>(updated) >= roomChangedTick) {
-			// Once the authoritative PlayerState has been observed, including
-			// during the short unassigned interval of a switch, do not resurrect
-			// the previous announcer/log color.
-			return liveColor;
-		}
+		liveColor = InterlockedCompareExchange(&g_mic_overlay_state->localTeamColor, 0, 0);
+		liveTeamFresh = updated != 0 && static_cast<ULONGLONG>(updated) >= roomChangedTick;
 	}
-
-	// Use the log-derived color only when the live local PlayerState has not
-	// been observed yet.
-	return logColor != vb_mic_overlay::color_unknown ? logColor : vb_mic_overlay::color_unknown;
+	return stub_sdk::select_voice_color(freeForAll, static_cast<LONG>(vb_mic_overlay::color_yellow),
+		liveTeamFresh, liveColor, logColor);
 }
 
 LONG resolveLocalSpeakerColor() {

@@ -270,12 +270,14 @@ The first implementation is an isolated ABI surface test:
   thread is started (non-blocking from the caller's perspective, to avoid
   the previously-discovered hang this project hit from synchronous work on
   the request-issuing thread): it opens WasapiCapture/WasapiRender and an
-  Opus encoder, connects to a relay server, and joins a channel derived from
-  session-add request +0x68 (sanitized to the relay's allowed channel charset,
-  falling back to "stub-session" if that would be empty). The relay server
-  uses 127.0.0.1:52020 by default; VIVOX_RELAY_HOST and VIVOX_RELAY_PORT
-  override the host and port. A separate relay_server.exe (from relay/) must
-  already be listening before UT4 is launched for a genuine two-process test.
+  Opus encoder, connects to a relay server, and joins the current match room.
+  Explicit UTDMGameMode matches use the free-for-all (yellow) route, allowing
+  players in that room to hear one another regardless of team state. Team
+  modes retain team-scoped routing; PTT and player mute still apply.
+  The relay server uses 127.0.0.1:52020 by default; VIVOX_RELAY_HOST and
+  VIVOX_RELAY_PORT override the host and port. A separate relay_server.exe (from
+  relay/) must already be listening before UT4 is launched for a genuine
+  two-process test.
   The bridge is stopped on
   subtype 2 (connector shutdown) and as a vx_uninitialize() safety net.
   Setup failures (no device, no relay, no join) leave the bridge silently

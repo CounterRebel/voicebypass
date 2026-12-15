@@ -69,7 +69,7 @@ bool EnsureMicMapping() {
 			// The named mapping can outlive a previous UT4 process. Do not let
 			// that process's team assignment be reused before this process has
 			// observed its own local PlayerState.
-			g_micState->speakers[0].color = vb_mic_overlay::color_unknown;
+			InterlockedExchange(&g_micState->localTeamColor, vb_mic_overlay::color_unknown);
 			InterlockedExchange64(&g_micState->localTeamUpdatedTick, 0);
 		}
 	}
@@ -78,7 +78,7 @@ bool EnsureMicMapping() {
 
 void PublishLocalTeam(LONG color) {
 	if (!EnsureMicMapping()) return;
-	g_micState->speakers[0].color = color;
+	InterlockedExchange(&g_micState->localTeamColor, color);
 	InterlockedExchange64(&g_micState->localTeamUpdatedTick, static_cast<LONGLONG>(GetTickCount64()));
 	InterlockedIncrement(&g_micState->generation);
 }
@@ -157,7 +157,7 @@ void RefreshLocalTeam(void* playerState) {
 	LONG color = vb_mic_overlay::color_unknown;
 	if (!TryReadLocalTeam(playerState, &team, &color) || !EnsureMicMapping()) return;
 	const LONGLONG updated = InterlockedCompareExchange64(&g_micState->localTeamUpdatedTick, 0, 0);
-	const LONG previous = g_micState->speakers[0].color;
+	const LONG previous = InterlockedCompareExchange(&g_micState->localTeamColor, 0, 0);
 	// UT4 briefly exposes Team=255 while a player is being removed and
 	// re-created during a team switch. Do not replace a valid assignment with
 	// that transient value; the next real team callback will publish the new

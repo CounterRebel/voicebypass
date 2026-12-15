@@ -1,5 +1,6 @@
 // Deterministic command and framing integration tests; no sockets or audio devices.
 #include "protocol.h"
+#include "../stub_sdk/match_color.h"
 #include <cstdio>
 #include <vector>
 
@@ -86,6 +87,25 @@ int main() {
 	teams.process(12, Frame{p::set_color, {0}});
 	auto ffaOnly = teams.process(10, yellowVoice);
 	check(ffaOnly.deliveries.size() == 2, "yellow free-for-all voice reaches all match participants");
+
+	stub_sdk::MatchColorTracker dmMode;
+	dmMode.on_load_map("LogLoad: LoadMap: host//Game/Maps/DM-Bishop?Team=0?game=/Script/UnrealTournament.UTDMGameMode");
+	const auto dmRed = stub_sdk::select_voice_color(dmMode.free_for_all(), std::uint8_t{0}, true,
+		std::uint8_t{1}, std::uint8_t{1});
+	const auto dmBlue = stub_sdk::select_voice_color(dmMode.free_for_all(), std::uint8_t{0}, true,
+		std::uint8_t{2}, std::uint8_t{2});
+	p::Processor deathmatch;
+	deathmatch.process(30, join_red); deathmatch.process(31, join_red); deathmatch.process(32, join_blue);
+	deathmatch.process(30, Frame{p::set_color, {dmRed}});
+	deathmatch.process(31, Frame{p::set_color, {dmBlue}});
+	Frame dmVoiceA{p::audio, {'V','B','V','1',dmRed,1,0,0,0xAA}};
+	Frame dmVoiceB{p::audio, {'V','B','V','1',dmBlue,1,0,0,0xBB}};
+	const auto dmFromA = deathmatch.process(30, dmVoiceA);
+	const auto dmFromB = deathmatch.process(31, dmVoiceB);
+	check(dmRed == 0 && dmBlue == 0 && dmFromA.deliveries.size() == 1 &&
+		dmFromA.deliveries[0].recipient == 31 && dmFromB.deliveries.size() == 1 &&
+		dmFromB.deliveries[0].recipient == 30,
+		"deathmatch team assignments route speaking packets both ways only within the match room");
 
 	p::Processor midgame;
 	midgame.process(20, join_red); midgame.process(21, join_red); midgame.process(22, join_red);

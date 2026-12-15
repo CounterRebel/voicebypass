@@ -37,9 +37,10 @@ struct MutedPlayerState {
 struct MicState {
 	volatile LONG generation;  // incremented after any speaker-slot update
 	SpeakerState speakers[kMaxSpeakers];
-	// Published after speakers[0].color by the authoritative local-player hook.
+	// Published after localTeamColor by the authoritative local-player hook.
 	// The Vivox bridge ignores assignments older than the current match room.
 	volatile LONGLONG localTeamUpdatedTick;
+	volatile LONG localTeamColor;
 	// Odd while version.dll is rewriting the list, even when a consistent
 	// snapshot is available to vivoxsdk_x64.dll.
 	volatile LONG mutedGeneration;
@@ -47,8 +48,8 @@ struct MicState {
 	MutedPlayerState mutedPlayers[kMaxMutedPlayers];
 };
 
-// V4 adds a freshness timestamp for the authoritative local team assignment.
-inline const wchar_t* kMappingName = L"Local\\VoiceBypassMicStateV4";
+// V5 separates authoritative team state from the displayed local speaker color.
+inline const wchar_t* kMappingName = L"Local\\VoiceBypassMicStateV5";
 
 // Opens (creating if necessary) the shared mapping. Safe to call from either
 // side in either order: CreateFileMappingW returns a handle to the existing
