@@ -624,7 +624,13 @@ bool is_game_running(std::wstring& error) {
 	bool enumerated = Process32FirstW(processes, &entry) != FALSE;
 	if (enumerated) {
 		do {
-			if (_wcsicmp(entry.szExeFile, L"UE4-Win64-Shipping.exe") == 0) { running = true; break; }
+			if (_wcsicmp(entry.szExeFile, L"UE4-Win64-Shipping.exe") == 0 ||
+				_wcsicmp(entry.szExeFile, L"UnrealTournament-Win64-Shipping.exe") == 0 ||
+				_wcsicmp(entry.szExeFile, L"UnrealTournament.exe") == 0 ||
+				_wcsicmp(entry.szExeFile, L"UE4.exe") == 0) {
+				running = true;
+				break;
+			}
 		} while (Process32NextW(processes, &entry));
 	}
 	CloseHandle(processes);
@@ -1080,7 +1086,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
 
 	if (uninstall_mode) {
 		const int choice = MessageBoxW(nullptr,
-			L"Are you sure you want to uninstall the UT4 Voice Client?\n\nThis restores UT4's factory game files, removes saved voice credentials and client shortcuts, and leaves the standard UT4 game shortcut available.",
+			L"Are you sure you want to uninstall the UT4 Voice Client?\n\nThis restores UT4's factory game files, removes saved voice credentials and client shortcuts, and leaves the standard UT4 game shortcut available. Factory UT4 also leaves behind Epic background processes that can cause lag and poor performance while the game runs.",
 			L"Uninstall UT4 Voice Client", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
 		if (choice != IDYES) {
 			CloseHandle(g_interactive_user_token);
@@ -1123,7 +1129,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
 		const int choice = MessageBoxW(nullptr,
 			L"A new version of the UT4 Voice Client is available.\n\n"
 			L"Click OK to install the update now.\n\n"
-			L"Click Cancel to skip the update. UT4 will be restored to its factory settings, the Voice Client shortcuts will be removed, and a standard Unreal Tournament 4 desktop shortcut will remain.",
+			L"Click Cancel to skip the update. UT4 will be restored to its factory settings, the Voice Client shortcuts will be removed, and a standard Unreal Tournament 4 desktop shortcut will remain. Factory UT4 also leaves behind Epic background processes that can cause lag and poor performance while the game runs.",
 			L"UT4 Voice Client - Update Required", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON1);
 		if (choice == IDCANCEL) {
 			std::wstring revert_error;

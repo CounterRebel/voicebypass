@@ -37,6 +37,7 @@
 // headers), same reason as ticket_service/main.cpp.
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <tlhelp32.h>
 #include "../ticket_service/text_util.h"
 #include "../ticket_service/winhttp_request.h"
 #include "../relay/ticket_store.h"
@@ -226,6 +227,26 @@ bool has_saved_login_credentials() {
 	return has_username && has_password;
 }
 
+bool is_ut4_process_running() {
+	HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+	if (snapshot == INVALID_HANDLE_VALUE) return false;
+	PROCESSENTRY32W entry{sizeof(entry)};
+	bool running = false;
+	if (Process32FirstW(snapshot, &entry)) {
+		do {
+			if (_wcsicmp(entry.szExeFile, L"UE4-Win64-Shipping.exe") == 0 ||
+				_wcsicmp(entry.szExeFile, L"UnrealTournament-Win64-Shipping.exe") == 0 ||
+				_wcsicmp(entry.szExeFile, L"UnrealTournament.exe") == 0 ||
+				_wcsicmp(entry.szExeFile, L"UE4.exe") == 0) {
+				running = true;
+				break;
+			}
+		} while (Process32NextW(snapshot, &entry));
+	}
+	CloseHandle(snapshot);
+	return running;
+}
+
 bool valid_exchange_code(const std::string& code) {
 	if (code.empty() || code.size() > 2048) return false;
 	return std::all_of(code.begin(), code.end(), [](unsigned char character) {
@@ -305,6 +326,12 @@ int launch_game(const std::wstring& game_path) {
 	const std::wstring master_host = widen(env_or("VIVOX_MASTER_HOST", "master-ut4.timiimit.com"));
 	const std::string basic_auth = env_or("VIVOX_CLIENT_BASIC_AUTH",
 		"Basic MzRhMDJjZjhmNDQxNGUyOWIxNTkyMTg3NmRhMzZmOWE6ZGFhZmJjY2M3Mzc3NDUwMzlkZmZlNTNkOTRmYzc2Y2Y=");
+	if (is_ut4_process_running()) {
+		MessageBoxW(nullptr,
+			L"Close UT4 before starting or updating the voice client.",
+			L"UT4 Voice Client", MB_OK | MB_ICONWARNING);
+		return 1;
+	}
 	if (!has_saved_login_credentials()) {
 		std::wstring message = L"You are not logged in to the UT4 Voice Client.\n\n"
 			L"Use the 'UT4 Voice Account Setup' shortcut to sign in with the master server before launching UT4.\n\n"

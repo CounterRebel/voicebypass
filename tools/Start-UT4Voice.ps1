@@ -52,7 +52,7 @@ function Show-UpdateRequiredPrompt([string]$Version) {
 		"A new version of the UT4 Voice Client is available (v$Version).`n`n" +
 		"To keep voice chat working correctly for everyone and keep all players in sync, you need to update before using the Voice Client.`n`n" +
 		"Click OK to install the update now and continue using the Voice Client.`n`n" +
-		"Click Cancel to skip the update. UT4 will revert to its factory settings and a standard Unreal Tournament 4 desktop shortcut will be created. You can still play, but without the Voice Client's gameplay and voice chat improvements. If you want to use the Voice Client again later, you'll need to install it fresh.",
+		"Click Cancel to skip the update. UT4 will revert to its factory settings and a standard Unreal Tournament 4 desktop shortcut will be created. Factory UT4 also leaves behind Epic background processes that can cause lag and poor performance while the game runs. You can still play, but without the Voice Client's gameplay and voice chat improvements. If you want to use the Voice Client again later, you'll need to install it fresh.",
 		'UT4 Voice Client - Update Required', 'OKCancel', 'Warning')
 }
 
@@ -133,6 +133,14 @@ function Test-SavedVoiceAccount([string]$Directory) {
 		((Get-Item -LiteralPath $password).Length -gt 0)
 }
 
+function Test-UT4GameRunning {
+	$names = @('UE4-Win64-Shipping', 'UnrealTournament-Win64-Shipping', 'UnrealTournament', 'UE4')
+	foreach ($name in $names) {
+		if (Get-Process -Name $name -ErrorAction SilentlyContinue) { return $true }
+	}
+	return $false
+}
+
 function Start-VoiceClient {
 	Add-Type -AssemblyName System.Windows.Forms
 	$directory = $PSScriptRoot
@@ -150,8 +158,7 @@ function Start-VoiceClient {
 			[IO.Path]::GetFileName($GamePath) -ne 'UE4-Win64-Shipping.exe' -or $GamePath.Contains('"')) {
 			throw 'The UT4 executable path is invalid.'
 		}
-		$running = @(Get-Process -Name 'UE4-Win64-Shipping' -ErrorAction SilentlyContinue)
-		if ($running.Count -gt 0) { throw 'Close UT4 before starting or updating the voice client.' }
+		if (Test-UT4GameRunning) { throw 'Close UT4 before starting or updating the voice client.' }
 		try {
 			Install-LatestRelease $directory $GamePath
 			Add-Content -LiteralPath $log -Value ("{0:u} Update check completed." -f [datetime]::Now)
