@@ -168,6 +168,9 @@ function Start-VoiceClient {
 		}
 		$launcher = Join-Path $directory 'voice_login.exe'
 		if (-not (Test-SavedVoiceAccount $directory)) {
+			$null = [Windows.Forms.MessageBox]::Show(
+				"You are not logged in to the UT4 Voice Client. Sign in with the UT4 Voice Account Setup window before using the Voice Client to play UT4. Without a valid master-server login, you cannot use the Voice Client in a professional environment.",
+				'UT4 Voice Client - Login Required', 'OK', 'Warning')
 			$null = Start-Process -FilePath $launcher
 			return
 		}

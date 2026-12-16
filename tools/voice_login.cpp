@@ -210,6 +210,22 @@ bool save_login_credentials(const std::string& username, const std::string& pass
 	return true;
 }
 
+bool has_saved_login_credentials() {
+	std::string error;
+	std::string username;
+	std::string password;
+	if (!load_secret(username, username_path(), error) || !load_secret(password, password_path(), error)) {
+		wipe(username);
+		wipe(password);
+		return false;
+	}
+	const bool has_username = !username.empty();
+	const bool has_password = !password.empty();
+	wipe(username);
+	wipe(password);
+	return has_username && has_password;
+}
+
 bool valid_exchange_code(const std::string& code) {
 	if (code.empty() || code.size() > 2048) return false;
 	return std::all_of(code.begin(), code.end(), [](unsigned char character) {
@@ -289,10 +305,18 @@ int launch_game(const std::wstring& game_path) {
 	const std::wstring master_host = widen(env_or("VIVOX_MASTER_HOST", "master-ut4.timiimit.com"));
 	const std::string basic_auth = env_or("VIVOX_CLIENT_BASIC_AUTH",
 		"Basic MzRhMDJjZjhmNDQxNGUyOWIxNTkyMTg3NmRhMzZmOWE6ZGFhZmJjY2M3Mzc3NDUwMzlkZmZlNTNkOTRmYzc2Y2Y=");
+	if (!has_saved_login_credentials()) {
+		std::wstring message = L"You are not logged in to the UT4 Voice Client.\n\n"
+			L"Use the 'UT4 Voice Account Setup' shortcut to sign in with the master server before launching UT4.\n\n"
+			L"Without a valid master-server login, you cannot use the Voice Client to play UT4 in a professional environment.";
+		MessageBoxW(nullptr, message.c_str(), L"UT4 Voice Client - Login Required", MB_OK | MB_ICONWARNING);
+		return 1;
+	}
 	if (!refresh_login(master_host, basic_auth, error)) {
-		std::wstring message = L"The Voice Client could not connect to the UT4 master server:\n\n" + widen(error) +
-			L"\n\nUT4 was not launched. Check your connection or use 'UT4 Voice Account Setup' to sign in again.";
-		MessageBoxW(nullptr, message.c_str(), L"UT4 Voice Client", MB_OK | MB_ICONERROR);
+		std::wstring message = L"You are not logged in to the UT4 Voice Client.\n\n"
+			L"The client could not connect to the UT4 master server or validate your login:\n\n" + widen(error) +
+			L"\n\nUT4 was not launched. Sign in again with 'UT4 Voice Account Setup' before using the Voice Client in a professional environment.";
+		MessageBoxW(nullptr, message.c_str(), L"UT4 Voice Client - Login Required", MB_OK | MB_ICONERROR);
 		return 1;
 	}
 	if (!apply_voice_ini_patch(error)) {
