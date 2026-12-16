@@ -161,10 +161,10 @@ function Start-VoiceClient {
 				return
 			}
 			Add-Content -LiteralPath $log -Value ("{0:u} Update failed: {1}" -f [datetime]::Now, $_.Exception.Message)
-			$answer = [Windows.Forms.MessageBox]::Show(
-				"The voice client could not check for or install updates:`n`n$($_.Exception.Message)`n`nStart the installed version anyway?",
-				'UT4 Voice Client update', 'YesNo', 'Warning')
-			if ($answer -ne 'Yes') { return }
+			$null = [Windows.Forms.MessageBox]::Show(
+				"The Voice Client cannot start because it could not verify the latest update with the master server:`n`n$($_.Exception.Message)`n`nUT4 was not launched. Check your connection and try again.",
+				'UT4 Voice Client update', 'OK', 'Error')
+			return
 		}
 		$launcher = Join-Path $directory 'voice_login.exe'
 		if (-not (Test-SavedVoiceAccount $directory)) {

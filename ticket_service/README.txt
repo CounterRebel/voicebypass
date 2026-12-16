@@ -158,20 +158,25 @@ mode copies those verified bytes to UT4VoiceClient-Uninstaller.exe. Full install
 and updates create the "UT4 Voice Client Uninstaller" desktop shortcut. The
 uninstaller always requires confirmation before restoring factory game files,
 removing saved client data, and deleting Voice Client shortcuts from both the
-active redirected Desktop and legacy default Desktop locations. Drafts/prereleases
-are excluded. Do not overwrite a package version; increase it for every new payload.
+active redirected Desktop and legacy default Desktop locations. Shortcut changes
+notify Windows Explorer immediately, so the Desktop does not require a manual
+refresh. Drafts/prereleases are excluded. Do not overwrite a package version;
+increase it for every new payload.
 The updater checks on each launch, validates the detached CMS publisher
 signature and SHA-256 hashes, refuses downgrades, and invokes the installer
 in --update mode. The elevated installer independently verifies the same
 signature and hashes, shows the required-update confirmation before changing
 files (including when an older launcher invokes it), and rolls back
 replacements on failure. If no saved voice account exists after an install or update, account setup opens automatically;
-the account-setup shortcut is retained for changing accounts later. No
-machine-wide certificate trust is added. Only bundled program files are updated;
-saved accounts and server settings are preserved. Windows can still require
-UAC. Existing installations need this updater-capable package installed once.
-No update is installed mid-game. This does not renew tickets in an already
-running session; restart UT4 to renew a ticket after a long session.
+the account-setup shortcut is retained for changing accounts later. Every
+Voice Client launch must also complete a fresh UT4 master-server login and
+voice-ticket renewal; if the master server cannot be reached or rejects the
+saved account, UT4 is not launched. No machine-wide certificate trust is
+added. Only bundled program files are updated; saved accounts and server
+settings are preserved. Windows can still require UAC. Existing installations
+need this updater-capable package installed once. No update is installed
+mid-game. This does not renew tickets in an already running session; restart
+UT4 to renew a ticket after a long session.
 
 Regression tests (offline, temporary files only):
 

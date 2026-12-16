@@ -289,14 +289,11 @@ int launch_game(const std::wstring& game_path) {
 	const std::wstring master_host = widen(env_or("VIVOX_MASTER_HOST", "master-ut4.timiimit.com"));
 	const std::string basic_auth = env_or("VIVOX_CLIENT_BASIC_AUTH",
 		"Basic MzRhMDJjZjhmNDQxNGUyOWIxNTkyMTg3NmRhMzZmOWE6ZGFhZmJjY2M3Mzc3NDUwMzlkZmZlNTNkOTRmYzc2Y2Y=");
-	const bool refreshed = refresh_login(master_host, basic_auth, error);
-	if (!refreshed) {
-		std::wstring message = L"Automatic game/voice login could not be refreshed:\n\n" + widen(error) +
-			L"\n\nVoice chat may be unavailable. Check your connection or run 'UT4 Voice Account Setup'."
-			L"\n\nLaunch UT4 without automatic login?";
-		if (MessageBoxW(nullptr, message.c_str(), L"UT4 Voice Client", MB_YESNO | MB_ICONWARNING) != IDYES)
-			return 1;
-		error.clear();
+	if (!refresh_login(master_host, basic_auth, error)) {
+		std::wstring message = L"The Voice Client could not connect to the UT4 master server:\n\n" + widen(error) +
+			L"\n\nUT4 was not launched. Check your connection or use 'UT4 Voice Account Setup' to sign in again.";
+		MessageBoxW(nullptr, message.c_str(), L"UT4 Voice Client", MB_OK | MB_ICONERROR);
+		return 1;
 	}
 	if (!apply_voice_ini_patch(error)) {
 		std::fprintf(stderr, "voice_login: %s\n", error.c_str());
@@ -308,7 +305,7 @@ int launch_game(const std::wstring& game_path) {
 		std::fprintf(stderr, "voice_login: could not resolve the game exchange-code path\n");
 		return 1;
 	}
-	const bool code_file_exists = refreshed && GetFileAttributesA(code_path.c_str()) != INVALID_FILE_ATTRIBUTES;
+	const bool code_file_exists = GetFileAttributesA(code_path.c_str()) != INVALID_FILE_ATTRIBUTES;
 	std::vector<std::uint8_t> code_bytes;
 	error.clear();
 	if (code_file_exists && !voice_relay::TicketStore::load(code_bytes, error, code_path)) {

@@ -95,6 +95,10 @@ std::vector<std::wstring> desktop_directories() {
 	return directories;
 }
 
+void notify_desktop_changed(const std::wstring& directory) {
+	SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSH, directory.c_str(), nullptr);
+}
+
 bool initialize_interactive_user(std::wstring& error) {
 	HWND shell = GetShellWindow();
 	if (!shell) {
@@ -499,18 +503,21 @@ bool create_client_shortcuts(const std::wstring& root, std::wstring& error) {
 		for (const wchar_t* name : {L"UT4 Voice Host.lnk", L"Unreal Tournament 4 with Voice.lnk",
 			L"UT4 Voice Client.lnk", L"UT4 Voice Account Setup.lnk", L"UT4 Voice Client Uninstaller.lnk"}) {
 			if (!delete_file_if_present(desktop + L"\\" + name)) {
+				for (const auto& changed_desktop : desktops) notify_desktop_changed(changed_desktop);
 				error = L"Windows could not remove an old Voice Client desktop shortcut.";
 				return false;
 			}
 		}
 	}
 	const std::wstring& desktop = desktops.front();
-	if (!create_shortcut(desktop + L"\\UT4 Voice Account Setup.lnk", g_login_path, L"",
-		L"Change the UT4 account used for automatic voice chat authentication", g_login_path) ||
-		!create_shortcut(desktop + L"\\UT4 Voice Client.lnk", g_login_path,
-			L"--launch-game \"" + g_game_path + L"\"", L"Start UT4 with voice chat", g_game_path, SW_HIDE) ||
-		!create_shortcut(desktop + L"\\UT4 Voice Client Uninstaller.lnk", uninstaller, L"",
-			L"Remove UT4 Voice Client", uninstaller)) {
+	const bool created = create_shortcut(desktop + L"\\UT4 Voice Account Setup.lnk", g_login_path, L"",
+		L"Change the UT4 account used for automatic voice chat authentication", g_login_path) &&
+		create_shortcut(desktop + L"\\UT4 Voice Client.lnk", g_login_path,
+			L"--launch-game \"" + g_game_path + L"\"", L"Start UT4 with voice chat", g_game_path, SW_HIDE) &&
+		create_shortcut(desktop + L"\\UT4 Voice Client Uninstaller.lnk", uninstaller, L"",
+			L"Remove UT4 Voice Client", uninstaller);
+	for (const auto& changed_desktop : desktops) notify_desktop_changed(changed_desktop);
+	if (!created) {
 		error = L"Windows could not create one or more Voice Client desktop shortcuts.";
 		return false;
 	}
@@ -698,6 +705,7 @@ bool revert_client_installation(const std::wstring& root, std::wstring& error) {
 		if (!create_shortcut(shortcut, game, L"UnrealTournament -epicapp=UnrealTournamentDev -epicenv=Prod -EpicPortal",
 			L"Start Unreal Tournament 4", game, SW_SHOWNORMAL, working_directory)) cleaned = false;
 	}
+	for (const auto& desktop : desktops) notify_desktop_changed(desktop);
 	if (!cleaned) {
 		error = L"The original game files were restored, but some Voice Client files could not be removed. Close related programs and remove the remaining files manually.";
 		return false;
