@@ -98,14 +98,48 @@ try {
 	Assert-Rejected { Install-LatestRelease $installed $game } 'failed installer is reported rather than accepted'
 	Assert-True (-not (Test-Path -LiteralPath (Join-Path $installed 'update-state.json'))) 'failed update is not recorded as installed'
 
+	$script:statusCheck = 0
+	$script:installerExit = 0
+	$script:expectedInstallerMode = '--update'
+	$script:inFlightState = $null
+	$script:callCount = 0
+	function Start-Process {
+		param($FilePath, $ArgumentList, $Verb, [switch]$Wait, [switch]$PassThru)
+		Assert-True ($Verb -eq 'RunAs' -and $Wait -and $ArgumentList[0] -eq $script:expectedInstallerMode) "installation uses $($script:expectedInstallerMode) mode with UAC and waits for completion"
+		$script:callCount++
+		$script:inFlightState = Get-Content -LiteralPath (Join-Path $installed 'update-state.json') -Raw -ErrorAction SilentlyContinue
+		if ($script:callCount -eq 1) {
+			$script:statusCheck = 0
+			$stateBefore = $script:inFlightState
+			if ($stateBefore -and ($stateBefore | ConvertFrom-Json).status -eq 'pending') {
+				$script:statusCheck = 1
+			}
+		}
+		$script:readOld = $false
+		return [pscustomobject]@{ ExitCode = 0 }
+	}
+	Install-LatestRelease $installed $game
+	Assert-True ($script:statusCheck -eq 1) 'an in-flight update is recorded before the installer runs to suppress duplicate prompts'
+
+	Remove-Item -LiteralPath (Join-Path $installed 'update-state.json') -ErrorAction SilentlyContinue
+	$script:readOld = $true
 	$script:installerExit = 3
-	$installsBeforeDecline = $script:installs
+	$script:expectedInstallerMode = '--update'
+	$script:installsBeforeDecline = $script:installs
+	function Start-Process {
+		param($FilePath, $ArgumentList, $Verb, [switch]$Wait, [switch]$PassThru)
+		Assert-True ($Verb -eq 'RunAs' -and $Wait -and $ArgumentList[0] -eq $script:expectedInstallerMode) "installation uses $($script:expectedInstallerMode) mode with UAC and waits for completion"
+		$script:installs++
+		$script:readOld = $false
+		Remove-Item -LiteralPath (Join-Path $installed 'update-state.json') -ErrorAction SilentlyContinue
+		return [pscustomobject]@{ ExitCode = 3 }
+	}
 	$declinedAndReverted = $false
 	try { Install-LatestRelease $installed $game } catch {
 		$declinedAndReverted = $_.Exception.Message -eq 'USER_DECLINED_UPDATE_REVERTED'
 	}
 	Assert-True $declinedAndReverted 'installer-reported decline/revert is passed to the launcher'
-	Assert-True ($script:installs -eq $installsBeforeDecline + 1) 'decline invokes the signed package installer in update mode'
+	Assert-True ($script:installs -eq $script:installsBeforeDecline + 1) 'decline invokes the signed package installer in update mode'
 	Assert-True (-not (Test-Path -LiteralPath (Join-Path $installed 'update-state.json'))) 'a declined update is not recorded as installed'
 
 	$release.assets[0].browser_download_url = 'https://example.invalid/untrusted.zip'

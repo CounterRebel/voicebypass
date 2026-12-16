@@ -108,15 +108,22 @@ function Install-LatestRelease([string]$InstalledDirectory, [string]$Executable)
 		Expand-UpdatePackage $archive $package
 		$candidate = Test-UpdatePackage $package
 		if ([version]$candidate.version -gt [version]$current.version) {
-			$root = [IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $Executable) '..\..\..'))
-			$installer = Join-Path $package 'UT4VoiceClient-GUI-Installer.exe'
-			$process = Start-Process -FilePath $installer -ArgumentList @('--update', ('"' + $root + '"')) -Verb RunAs -Wait -PassThru
-			if ($process.ExitCode -eq 2) { throw 'The update installed, but voice account setup was not completed.' }
-			if ($process.ExitCode -eq 3) { throw 'USER_DECLINED_UPDATE_REVERTED' }
-			if ($process.ExitCode -ne 0) { throw "The update installer failed (exit $($process.ExitCode))." }
-			$installed = Read-VerifiedManifest $InstalledDirectory
-			if ($installed.version -ne $candidate.version) { throw 'The installed update version was not verified.' }
-			$current = $installed
+			$pending = @{ asset = $identity; version = $current.version; status = 'pending' }
+			$pending | ConvertTo-Json | Set-Content -LiteralPath $statePath -Encoding UTF8
+			try {
+				$root = [IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $Executable) '..\..\..'))
+				$installer = Join-Path $package 'UT4VoiceClient-GUI-Installer.exe'
+				$process = Start-Process -FilePath $installer -ArgumentList @('--update', ('"' + $root + '"')) -Verb RunAs -Wait -PassThru
+				if ($process.ExitCode -eq 2) { throw 'The update installed, but voice account setup was not completed.' }
+				if ($process.ExitCode -eq 3) { throw 'USER_DECLINED_UPDATE_REVERTED' }
+				if ($process.ExitCode -ne 0) { throw "The update installer failed (exit $($process.ExitCode))." }
+				$installed = Read-VerifiedManifest $InstalledDirectory
+				if ($installed.version -ne $candidate.version) { throw 'The installed update version was not verified.' }
+				$current = $installed
+			} catch {
+				Remove-Item -LiteralPath $statePath -ErrorAction SilentlyContinue
+				throw
+			}
 		}
 		@{ asset = $identity; version = $current.version } | ConvertTo-Json | Set-Content -LiteralPath $statePath -Encoding UTF8
 	} finally {
