@@ -108,16 +108,11 @@ function Install-LatestRelease([string]$InstalledDirectory, [string]$Executable)
 		Expand-UpdatePackage $archive $package
 		$candidate = Test-UpdatePackage $package
 		if ([version]$candidate.version -gt [version]$current.version) {
-			$choice = Show-UpdateRequiredPrompt $candidate.version
 			$root = [IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $Executable) '..\..\..'))
 			$installer = Join-Path $package 'UT4VoiceClient-GUI-Installer.exe'
-			if ($choice -ne 'OK') {
-				$process = Start-Process -FilePath $installer -ArgumentList @('--revert', ('"' + $root + '"')) -Verb RunAs -Wait -PassThru
-				if ($process.ExitCode -ne 0) { throw "The revert installer failed (exit $($process.ExitCode))." }
-				throw 'USER_DECLINED_UPDATE_REVERTED'
-			}
 			$process = Start-Process -FilePath $installer -ArgumentList @('--update', ('"' + $root + '"')) -Verb RunAs -Wait -PassThru
 			if ($process.ExitCode -eq 2) { throw 'The update installed, but voice account setup was not completed.' }
+			if ($process.ExitCode -eq 3) { throw 'USER_DECLINED_UPDATE_REVERTED' }
 			if ($process.ExitCode -ne 0) { throw "The update installer failed (exit $($process.ExitCode))." }
 			$installed = Read-VerifiedManifest $InstalledDirectory
 			if ($installed.version -ne $candidate.version) { throw 'The installed update version was not verified.' }

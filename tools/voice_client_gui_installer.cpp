@@ -476,6 +476,12 @@ bool create_client_shortcuts(const std::wstring& root, std::wstring& error) {
 		error = L"Windows could not locate the signed-in user's desktop to create Voice Client shortcuts.";
 		return false;
 	}
+	// Remove any shortcuts left behind by older client builds (name changes
+	// across versions, or a stock UT4 shortcut) so an install or update never
+	// leaves stale/duplicate icons on the desktop.
+	delete_file_if_present(desktop + L"\\UT4 Voice Host.lnk");
+	delete_file_if_present(desktop + L"\\Unreal Tournament 4 with Voice.lnk");
+	delete_file_if_present(desktop + L"\\Unreal Tournament 4.lnk");
 	if (!create_shortcut(desktop + L"\\UT4 Voice Account Setup.lnk", g_login_path, L"",
 		L"Change the UT4 account used for automatic voice chat authentication", g_login_path) ||
 		!create_shortcut(desktop + L"\\UT4 Voice Client.lnk", g_login_path,
@@ -660,6 +666,10 @@ bool revert_client_installation(const std::wstring& root, std::wstring& error) {
 		if (!delete_file_if_present(desktop + L"\\UT4 Voice Account Setup.lnk")) cleaned = false;
 		if (!delete_file_if_present(desktop + L"\\UT4 Voice Client.lnk")) cleaned = false;
 		if (!delete_file_if_present(desktop + L"\\UT4 Voice Client Uninstaller.lnk")) cleaned = false;
+		// Legacy shortcut names from older client builds; remove them too so an
+		// upgrade or uninstall never leaves stale icons on the desktop.
+		if (!delete_file_if_present(desktop + L"\\UT4 Voice Host.lnk")) cleaned = false;
+		if (!delete_file_if_present(desktop + L"\\Unreal Tournament 4 with Voice.lnk")) cleaned = false;
 		const std::wstring working_directory = root + L"\\Engine\\Binaries\\Win64";
 		const std::wstring game = working_directory + L"\\UE4-Win64-Shipping.exe";
 		const std::wstring shortcut = desktop + L"\\Unreal Tournament 4.lnk";
@@ -1079,23 +1089,38 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
 	LPWSTR* arguments = CommandLineToArgvW(GetCommandLineW(), &argument_count);
 	if (arguments && argument_count == 3 && std::wstring(arguments[1]) == L"--update") {
 		const std::wstring root = arguments[2];
-		std::wstring error;
-		bool updated = apply_client_update(root, module_directory(), error);
-		LocalFree(arguments);
-		int result = updated ? 0 : 1;
-		if (!updated) {
-			show_error(nullptr, error.c_str());
+		int result = 1;
+		const int choice = MessageBoxW(nullptr,
+			L"A new version of the UT4 Voice Client is available.\n\n"
+			L"Click OK to install the update now.\n\n"
+			L"Click Cancel to skip the update. UT4 will be restored to its factory settings, the Voice Client shortcuts will be removed, and a standard Unreal Tournament 4 desktop shortcut will remain.",
+			L"UT4 Voice Client - Update Required", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON1);
+		if (choice == IDCANCEL) {
+			std::wstring revert_error;
+			if (revert_client_installation(root, revert_error)) {
+				result = 3;
+			} else {
+				show_error(nullptr, revert_error.c_str());
+			}
 		} else {
-			std::wstring shortcut_error;
-			if (!create_client_shortcuts(root, shortcut_error)) show_error(nullptr, shortcut_error.c_str());
-			if (!has_saved_voice_account()) {
-				std::wstring setup_error;
-				if (!run_account_setup_and_wait(setup_error)) {
-					show_error(nullptr, setup_error.c_str());
-					result = 2;
+			std::wstring error;
+			bool updated = apply_client_update(root, module_directory(), error);
+			result = updated ? 0 : 1;
+			if (!updated) {
+				show_error(nullptr, error.c_str());
+			} else {
+				std::wstring shortcut_error;
+				if (!create_client_shortcuts(root, shortcut_error)) show_error(nullptr, shortcut_error.c_str());
+				if (!has_saved_voice_account()) {
+					std::wstring setup_error;
+					if (!run_account_setup_and_wait(setup_error)) {
+						show_error(nullptr, setup_error.c_str());
+						result = 2;
+					}
 				}
 			}
 		}
+		LocalFree(arguments);
 		CloseHandle(g_interactive_user_token);
 		CoUninitialize();
 		return result;

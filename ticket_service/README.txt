@@ -162,8 +162,9 @@ overwrite a package version; increase it for every new payload.
 The updater checks on each launch, validates the detached CMS publisher
 signature and SHA-256 hashes, refuses downgrades, and invokes the installer
 in --update mode. The elevated installer independently verifies the same
-signature and hashes and rolls back replacements on failure. If no saved voice
-account exists after an install or update, account setup opens automatically;
+signature and hashes, shows the required-update confirmation before changing
+files (including when an older launcher invokes it), and rolls back
+replacements on failure. If no saved voice account exists after an install or update, account setup opens automatically;
 the account-setup shortcut is retained for changing accounts later. No
 machine-wide certificate trust is added. Only bundled program files are updated;
 saved accounts and server settings are preserved. Windows can still require

@@ -56,7 +56,6 @@ try {
 	$script:downloads = 0
 	$script:installs = 0
 	$script:installerExit = 0
-	$script:updateChoice = 'OK'
 	$script:expectedInstallerMode = '--update'
 	$script:fixtureArchive = $archive
 	$script:release = [pscustomobject]@{
@@ -72,7 +71,6 @@ try {
 		if ($Directory -eq $script:installed -and $script:readOld) { $value.version = '0.0.0.1' }
 		return $value
 	}
-	function Show-UpdateRequiredPrompt { return $script:updateChoice }
 	function Invoke-RestMethod { return $script:release }
 	function Invoke-WebRequest {
 		param($Uri, $OutFile, $TimeoutSec, $Headers, [switch]$UseBasicParsing)
@@ -100,16 +98,14 @@ try {
 	Assert-Rejected { Install-LatestRelease $installed $game } 'failed installer is reported rather than accepted'
 	Assert-True (-not (Test-Path -LiteralPath (Join-Path $installed 'update-state.json'))) 'failed update is not recorded as installed'
 
-	$script:installerExit = 0
-	$script:updateChoice = 'Cancel'
-	$script:expectedInstallerMode = '--revert'
-	$installsBeforeRevert = $script:installs
+	$script:installerExit = 3
+	$installsBeforeDecline = $script:installs
 	$declinedAndReverted = $false
 	try { Install-LatestRelease $installed $game } catch {
 		$declinedAndReverted = $_.Exception.Message -eq 'USER_DECLINED_UPDATE_REVERTED'
 	}
-	Assert-True $declinedAndReverted 'Cancel reports a successful factory revert to the launcher'
-	Assert-True ($script:installs -eq $installsBeforeRevert + 1) 'Cancel invokes the signed package installer in revert mode'
+	Assert-True $declinedAndReverted 'installer-reported decline/revert is passed to the launcher'
+	Assert-True ($script:installs -eq $installsBeforeDecline + 1) 'decline invokes the signed package installer in update mode'
 	Assert-True (-not (Test-Path -LiteralPath (Join-Path $installed 'update-state.json'))) 'a declined update is not recorded as installed'
 
 	$release.assets[0].browser_download_url = 'https://example.invalid/untrusted.zip'
