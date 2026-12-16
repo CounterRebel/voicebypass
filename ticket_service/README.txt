@@ -156,9 +156,10 @@ signed UT4VoiceClient-Uninstaller.exe. For compatibility with older launchers,
 the update package carries the same signed executable as its installer; update
 mode copies those verified bytes to UT4VoiceClient-Uninstaller.exe. Full installs
 and updates create the "UT4 Voice Client Uninstaller" desktop shortcut. The
-uninstaller always requires confirmation before restoring factory game files
-and removing saved client data. Drafts/prereleases are excluded. Do not
-overwrite a package version; increase it for every new payload.
+uninstaller always requires confirmation before restoring factory game files,
+removing saved client data, and deleting Voice Client shortcuts from both the
+active redirected Desktop and legacy default Desktop locations. Drafts/prereleases
+are excluded. Do not overwrite a package version; increase it for every new payload.
 The updater checks on each launch, validates the detached CMS publisher
 signature and SHA-256 hashes, refuses downgrades, and invokes the installer
 in --update mode. The elevated installer independently verifies the same

@@ -68,12 +68,31 @@ std::wstring module_directory() {
 	return slash == std::wstring::npos ? L"." : result.substr(0, slash);
 }
 
-std::wstring known_folder(REFKNOWNFOLDERID folder_id, HANDLE token) {
+std::wstring known_folder(REFKNOWNFOLDERID folder_id, HANDLE token, DWORD flags = 0) {
 	PWSTR path = nullptr;
-	if (FAILED(SHGetKnownFolderPath(folder_id, KF_FLAG_DEFAULT, token, &path))) return {};
+	if (FAILED(SHGetKnownFolderPath(folder_id, flags, token, &path))) return {};
 	std::wstring result(path);
 	CoTaskMemFree(path);
 	return result;
+}
+
+std::vector<std::wstring> desktop_directories() {
+	std::vector<std::wstring> directories;
+	auto add_directory = [&directories](const std::wstring& directory) {
+		if (directory.empty()) return;
+		for (const auto& existing : directories) {
+			if (_wcsicmp(existing.c_str(), directory.c_str()) == 0) return;
+		}
+		directories.push_back(directory);
+	};
+	add_directory(known_folder(FOLDERID_Desktop, g_interactive_user_token));
+	add_directory(known_folder(FOLDERID_Desktop, g_interactive_user_token, KF_FLAG_DEFAULT));
+	const std::wstring profile = known_folder(FOLDERID_Profile, g_interactive_user_token);
+	if (!profile.empty()) {
+		add_directory(profile + L"\\Desktop");
+		add_directory(profile + L"\\OneDrive\\Desktop");
+	}
+	return directories;
 }
 
 bool initialize_interactive_user(std::wstring& error) {
@@ -471,17 +490,21 @@ bool create_client_shortcuts(const std::wstring& root, std::wstring& error) {
 		return false;
 	}
 	if (!write_game_root(root, error)) return false;
-	const std::wstring desktop = known_folder(FOLDERID_Desktop, g_interactive_user_token);
-	if (desktop.empty()) {
+	const std::vector<std::wstring> desktops = desktop_directories();
+	if (desktops.empty()) {
 		error = L"Windows could not locate the signed-in user's desktop to create Voice Client shortcuts.";
 		return false;
 	}
-	// Remove any shortcuts left behind by older client builds (name changes
-	// across versions, or a stock UT4 shortcut) so an install or update never
-	// leaves stale/duplicate icons on the desktop.
-	delete_file_if_present(desktop + L"\\UT4 Voice Host.lnk");
-	delete_file_if_present(desktop + L"\\Unreal Tournament 4 with Voice.lnk");
-	delete_file_if_present(desktop + L"\\Unreal Tournament 4.lnk");
+	for (const auto& desktop : desktops) {
+		for (const wchar_t* name : {L"UT4 Voice Host.lnk", L"Unreal Tournament 4 with Voice.lnk",
+			L"UT4 Voice Client.lnk", L"UT4 Voice Account Setup.lnk", L"UT4 Voice Client Uninstaller.lnk"}) {
+			if (!delete_file_if_present(desktop + L"\\" + name)) {
+				error = L"Windows could not remove an old Voice Client desktop shortcut.";
+				return false;
+			}
+		}
+	}
+	const std::wstring& desktop = desktops.front();
 	if (!create_shortcut(desktop + L"\\UT4 Voice Account Setup.lnk", g_login_path, L"",
 		L"Change the UT4 account used for automatic voice chat authentication", g_login_path) ||
 		!create_shortcut(desktop + L"\\UT4 Voice Client.lnk", g_login_path,
@@ -661,18 +684,17 @@ bool revert_client_installation(const std::wstring& root, std::wstring& error) {
 	if (!delete_file_if_present(relay_directory + L"\\relay-ticket.bin")) cleaned = false;
 	if (!delete_file_if_present(relay_directory + L"\\relay-ticket.bin.transport-key")) cleaned = false;
 	RemoveDirectoryW(relay_directory.c_str());
-	const std::wstring desktop = known_folder(FOLDERID_Desktop, g_interactive_user_token);
-	if (!desktop.empty()) {
-		if (!delete_file_if_present(desktop + L"\\UT4 Voice Account Setup.lnk")) cleaned = false;
-		if (!delete_file_if_present(desktop + L"\\UT4 Voice Client.lnk")) cleaned = false;
-		if (!delete_file_if_present(desktop + L"\\UT4 Voice Client Uninstaller.lnk")) cleaned = false;
-		// Legacy shortcut names from older client builds; remove them too so an
-		// upgrade or uninstall never leaves stale icons on the desktop.
-		if (!delete_file_if_present(desktop + L"\\UT4 Voice Host.lnk")) cleaned = false;
-		if (!delete_file_if_present(desktop + L"\\Unreal Tournament 4 with Voice.lnk")) cleaned = false;
+	const std::vector<std::wstring> desktops = desktop_directories();
+	for (const auto& desktop : desktops) {
+		for (const wchar_t* name : {L"UT4 Voice Account Setup.lnk", L"UT4 Voice Client.lnk",
+			L"UT4 Voice Client Uninstaller.lnk", L"UT4 Voice Host.lnk", L"Unreal Tournament 4 with Voice.lnk"}) {
+			if (!delete_file_if_present(desktop + L"\\" + name)) cleaned = false;
+		}
+	}
+	if (!desktops.empty()) {
 		const std::wstring working_directory = root + L"\\Engine\\Binaries\\Win64";
 		const std::wstring game = working_directory + L"\\UE4-Win64-Shipping.exe";
-		const std::wstring shortcut = desktop + L"\\Unreal Tournament 4.lnk";
+		const std::wstring shortcut = desktops.front() + L"\\Unreal Tournament 4.lnk";
 		if (!create_shortcut(shortcut, game, L"UnrealTournament -epicapp=UnrealTournamentDev -epicenv=Prod -EpicPortal",
 			L"Start Unreal Tournament 4", game, SW_SHOWNORMAL, working_directory)) cleaned = false;
 	}
