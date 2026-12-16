@@ -14,10 +14,10 @@ account enrollment saves the transport credential and ticket using DPAPI.
 3. Read the disclaimer in the installer and tick the agreement box.
 4. Click Install. The default UT4 installation folder is detected automatically.
    If UT4 is installed elsewhere, choose the folder that directly contains both
-   Engine and UnrealTournament. If no account is already saved, account setup
-   opens automatically. Use the desktop "UT4 Voice Account Setup" shortcut later
-   only when changing accounts.
-5. Enter the player's UT4 username and password in the masked console window.
+   Engine and UnrealTournament. After installation, choose Yes to open account
+   setup and start UT4, or No to close the installer. Use the desktop "UT4 Voice
+   Account Setup" shortcut to set up or change accounts later.
+5. If you choose Yes, enter the player's UT4 username and password in the masked console window.
    Usernames may contain spaces and letters from any language; account input is
    read as Unicode and transmitted as UTF-8 without changing those characters.
    If the master service rejects the credentials, the player gets up to three
@@ -25,16 +25,14 @@ account enrollment saves the transport credential and ticket using DPAPI.
    handles the password. voice_login.exe protects the credentials with
    Windows DPAPI for this Windows user, then uses a one-time exchange code to
    obtain the voice ticket from this project's own ticket service.
-6. Wait for the installer to report "Account added and credentials verified
-   successfully." It reports success only after voice_login.exe exits normally
-   and the newly written DPAPI-protected ticket, relay credential, and one-time
-   game login are saved successfully. Click OK; the installer then closes.
-7. Start the game with the new "UT4 Voice Client" desktop shortcut. Before
+6. After account setup succeeds and the credentials are verified, the installer
+   starts UT4 and closes. If setup fails, use the desktop "UT4 Voice Account
+   Setup" shortcut to retry.
+7. Later, start the game with the "UT4 Voice Client" desktop shortcut. Before
    every launch it silently signs in, renews the voice ticket and relay
    credential, then creates a separate fresh one-time game login. The password
    does not need to be entered again when the six-hour voice ticket expires.
-   If renewal fails, the launcher warns that voice may be unavailable and
-   offers to start UT4 without automatic login. Use the "UT4 Voice Account Setup"
+   If renewal fails, UT4 is not launched. Use the "UT4 Voice Account Setup"
    shortcut to replace missing or outdated saved credentials.
 8. The same shortcut checks the latest stable GitHub release before starting
    UT4. New signed client releases install automatically; approve Windows'

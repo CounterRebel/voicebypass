@@ -167,8 +167,10 @@ signature and SHA-256 hashes, refuses downgrades, and invokes the installer
 in --update mode. The elevated installer independently verifies the same
 signature and hashes, shows the required-update confirmation before changing
 files (including when an older launcher invokes it), and rolls back
-replacements on failure. If no saved voice account exists after an install or update, account setup opens automatically;
-the account-setup shortcut is retained for changing accounts later. Every
+replacements on failure. After a fresh install, choose whether to open account
+setup and run UT4 now or close the installer. If no saved voice account exists
+after an update, account setup opens automatically. The account-setup desktop
+shortcut is retained for setup or changing accounts later. Every
 Voice Client launch must also complete a fresh UT4 master-server login and
 voice-ticket renewal; if the master server cannot be reached or rejects the
 saved account, UT4 is not launched. No machine-wide certificate trust is

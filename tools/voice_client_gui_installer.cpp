@@ -35,7 +35,6 @@ constexpr const wchar_t* kDefaultTicketHost = L"45-66-136-15.sslip.io";
 constexpr int kAcceptCheck = 1002;
 constexpr int kInstallButton = 1003;
 constexpr int kCancelButton = 1004;
-constexpr int kLaunchButton = 1005;
 constexpr int kStatusLabel = 1006;
 constexpr int kDisclaimerBox = 1007;
 constexpr int kIconStatic = 1008;
@@ -44,7 +43,6 @@ constexpr UINT_PTR kLoginPollTimer = 1;
 HWND g_accept_check = nullptr;
 HWND g_install_button = nullptr;
 HWND g_cancel_button = nullptr;
-HWND g_launch_button = nullptr;
 HWND g_status_label = nullptr;
 HWND g_disclaimer_box = nullptr;
 HFONT g_font = nullptr;
@@ -866,11 +864,18 @@ void install(HWND window) {
 		return;
 	}
 
-	set_status(L"Installation complete. You can now set up your UT4 account.");
-	EnableWindow(g_launch_button, TRUE);
+	set_status(L"Installation complete.");
 	EnableWindow(g_install_button, FALSE);
-	show_info(window, L"UT4 Voice Client was installed for this Windows user.\n\nIf no account is saved, the account setup window will open automatically. Use the desktop 'UT4 Voice Account Setup' shortcut later only to change accounts. The installer does not see or store your password.");
-	if (!has_saved_voice_account()) launch_account_setup(window);
+	const int choice = MessageBoxW(window,
+		L"UT4 Voice Client was installed successfully.\n\nDo you want to run UT4 now?\n\n"
+		L"Click Yes to open the account login screen. UT4 will start after login succeeds.\n\n"
+		L"Click No to close the installer. You can use the desktop shortcuts later.",
+		L"UT4 Voice Client", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON1);
+	if (choice == IDYES) {
+		launch_account_setup(window);
+	} else {
+		DestroyWindow(window);
+	}
 }
 
 bool start_account_setup_process(HANDLE* process_handle, std::wstring& error) {
@@ -922,6 +927,34 @@ bool run_account_setup_and_wait(std::wstring& error) {
 	return true;
 }
 
+bool start_game_process(std::wstring& error) {
+	if (!file_exists(g_login_path) || !file_exists(g_game_path)) {
+		error = L"The installed Voice Client or UT4 executable is missing.";
+		return false;
+	}
+	std::wstring command_line = L"\"" + g_login_path + L"\" --launch-game \"" + g_game_path + L"\"";
+	std::vector<wchar_t> mutable_command(command_line.begin(), command_line.end());
+	mutable_command.push_back(L'\0');
+	STARTUPINFOW startup{sizeof(startup)};
+	PROCESS_INFORMATION process{};
+	LPVOID environment = nullptr;
+	if (!CreateEnvironmentBlock(&environment, g_interactive_user_token, FALSE)) {
+		error = L"Windows could not create the signed-in user's UT4 launch environment.";
+		return false;
+	}
+	const BOOL launched = CreateProcessWithTokenW(g_interactive_user_token, LOGON_WITH_PROFILE,
+		g_login_path.c_str(), mutable_command.data(), CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+		environment, g_install_dir.c_str(), &startup, &process);
+	DestroyEnvironmentBlock(environment);
+	if (!launched) {
+		error = L"Windows could not start UT4 through the Voice Client.";
+		return false;
+	}
+	CloseHandle(process.hThread);
+	CloseHandle(process.hProcess);
+	return true;
+}
+
 void launch_account_setup(HWND window) {
 	if (g_login_process) return;
 	GetSystemTimeAsFileTime(&g_login_started_at);
@@ -930,7 +963,6 @@ void launch_account_setup(HWND window) {
 		show_error(window, error.c_str());
 		return;
 	}
-	EnableWindow(g_launch_button, FALSE);
 	set_status(L"Account setup is running. Complete the login window...");
 	SetTimer(window, kLoginPollTimer, 250, nullptr);
 }
@@ -942,10 +974,9 @@ void poll_account_setup(HWND window) {
 	KillTimer(window, kLoginPollTimer);
 	CloseHandle(g_login_process);
 	g_login_process = nullptr;
-	EnableWindow(g_launch_button, TRUE);
 	if (exit_code != 0) {
 		set_status(L"Account setup failed. Correct the error shown in the login window and try again.");
-		show_error(window, L"The UT4 account was not added. Account setup reported an error. Review the login window, then click 'Set Up Account' to retry.");
+		show_error(window, L"The UT4 account was not added. Account setup reported an error. Review the login window, then use the 'UT4 Voice Account Setup' desktop shortcut to retry.");
 		return;
 	}
 	if (!account_credentials_verified()) {
@@ -953,8 +984,13 @@ void poll_account_setup(HWND window) {
 		show_error(window, L"Account setup returned success, but the new encrypted ticket and relay credential could not be verified for this Windows user. The account was not marked as added.");
 		return;
 	}
-	set_status(L"Account added and credentials verified successfully.");
-	show_info(window, L"UT4 account setup succeeded. The signed ticket, relay credential, and one-time game login were saved with Windows encryption for this user. Use the 'UT4 Voice Client' desktop shortcut to start the game and sign in automatically.");
+	set_status(L"Account added. Starting UT4...");
+	std::wstring error;
+	if (!start_game_process(error)) {
+		set_status(L"Account setup succeeded, but UT4 could not be started.");
+		show_error(window, (error + L"\n\nUse the 'UT4 Voice Client' desktop shortcut to start the game.").c_str());
+		return;
+	}
 	DestroyWindow(window);
 }
 
@@ -995,11 +1031,9 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 		g_accept_check = add_control(L"BUTTON", L"I have read and agree to the disclaimer above.", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
 			24, 336, 480, 28, window, kAcceptCheck);
 		g_install_button = add_control(L"BUTTON", L"Install", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-			270, 380, 110, 34, window, kInstallButton);
-		g_launch_button = add_control(L"BUTTON", L"Set Up Account", WS_CHILD | WS_VISIBLE | WS_DISABLED,
-			390, 380, 114, 34, window, kLaunchButton);
+			330, 380, 110, 34, window, kInstallButton);
 		g_cancel_button = add_control(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE,
-			150, 380, 100, 34, window, kCancelButton);
+			210, 380, 100, 34, window, kCancelButton);
 		g_status_label = add_control(L"STATIC", L"Accept the disclaimer and click Install.", WS_CHILD | WS_VISIBLE,
 			24, 424, 480, 28, window, kStatusLabel);
 		return 0;
@@ -1007,7 +1041,6 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 	case WM_COMMAND:
 		switch (LOWORD(wparam)) {
 		case kInstallButton: install(window); return 0;
-		case kLaunchButton: launch_account_setup(window); return 0;
 		case kCancelButton: DestroyWindow(window); return 0;
 		default: break;
 		}
@@ -1086,7 +1119,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
 
 	if (uninstall_mode) {
 		const int choice = MessageBoxW(nullptr,
-			L"Are you sure you want to uninstall the UT4 Voice Client?\n\nThis restores UT4's factory game files, removes saved voice credentials and client shortcuts, and leaves the standard UT4 game shortcut available. Factory UT4 also leaves behind Epic background processes that can cause lag and poor performance while the game runs.",
+			L"Are you sure you want to uninstall the UT4 Voice Client?\n\n"
+			L"This restores UT4's factory game files, removes saved voice credentials and client shortcuts, and leaves the standard UT4 game shortcut available.\n\n"
+			L"IMPORTANT: Factory UT4 leaves dead Epic background processes running constantly. These processes can slow down performance and cause lag after the Voice Client is uninstalled.",
 			L"Uninstall UT4 Voice Client", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
 		if (choice != IDYES) {
 			CloseHandle(g_interactive_user_token);
@@ -1129,7 +1164,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
 		const int choice = MessageBoxW(nullptr,
 			L"A new version of the UT4 Voice Client is available.\n\n"
 			L"Click OK to install the update now.\n\n"
-			L"Click Cancel to skip the update. UT4 will be restored to its factory settings, the Voice Client shortcuts will be removed, and a standard Unreal Tournament 4 desktop shortcut will remain. Factory UT4 also leaves behind Epic background processes that can cause lag and poor performance while the game runs.",
+			L"Click Cancel to skip the update. UT4 will be restored to its factory settings, the Voice Client shortcuts will be removed, and a standard Unreal Tournament 4 desktop shortcut will remain. Factory UT4 also leaves behind dead Epic background processes that keep running in the background and can cause lag and poor performance.",
 			L"UT4 Voice Client - Update Required", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON1);
 		if (choice == IDCANCEL) {
 			std::wstring revert_error;

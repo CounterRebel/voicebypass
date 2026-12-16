@@ -52,7 +52,7 @@ function Show-UpdateRequiredPrompt([string]$Version) {
 		"A new version of the UT4 Voice Client is available (v$Version).`n`n" +
 		"To keep voice chat working correctly for everyone and keep all players in sync, you need to update before using the Voice Client.`n`n" +
 		"Click OK to install the update now and continue using the Voice Client.`n`n" +
-		"Click Cancel to skip the update. UT4 will revert to its factory settings and a standard Unreal Tournament 4 desktop shortcut will be created. Factory UT4 also leaves behind Epic background processes that can cause lag and poor performance while the game runs. You can still play, but without the Voice Client's gameplay and voice chat improvements. If you want to use the Voice Client again later, you'll need to install it fresh.",
+		"Click Cancel to skip the update. UT4 will revert to its factory settings and a standard Unreal Tournament 4 desktop shortcut will be created. Factory UT4 also leaves behind dead Epic background processes that keep running in the background and can cause lag and poor performance. You can still play, but without the Voice Client's gameplay and voice chat improvements. If you want to use the Voice Client again later, you'll need to install it fresh.",
 		'UT4 Voice Client - Update Required', 'OKCancel', 'Warning')
 }
 
