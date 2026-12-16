@@ -308,14 +308,14 @@ int launch_game(const std::wstring& game_path) {
 	if (!has_saved_login_credentials()) {
 		std::wstring message = L"You are not logged in to the UT4 Voice Client.\n\n"
 			L"Use the 'UT4 Voice Account Setup' shortcut to sign in with the master server before launching UT4.\n\n"
-			L"Without a valid master-server login, you cannot use the Voice Client to play UT4 in a professional environment.";
+			L"You can't use the Voice Client unless the master server can verify your account.";
 		MessageBoxW(nullptr, message.c_str(), L"UT4 Voice Client - Login Required", MB_OK | MB_ICONWARNING);
 		return 1;
 	}
 	if (!refresh_login(master_host, basic_auth, error)) {
 		std::wstring message = L"You are not logged in to the UT4 Voice Client.\n\n"
 			L"The client could not connect to the UT4 master server or validate your login:\n\n" + widen(error) +
-			L"\n\nUT4 was not launched. Sign in again with 'UT4 Voice Account Setup' before using the Voice Client in a professional environment.";
+			L"\n\nUT4 was not launched. You can't use the Voice Client unless the master server can verify your account. Sign in again with 'UT4 Voice Account Setup'.";
 		MessageBoxW(nullptr, message.c_str(), L"UT4 Voice Client - Login Required", MB_OK | MB_ICONERROR);
 		return 1;
 	}
