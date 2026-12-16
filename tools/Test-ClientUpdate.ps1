@@ -56,6 +56,8 @@ try {
 	$script:downloads = 0
 	$script:installs = 0
 	$script:installerExit = 0
+	$script:updateChoice = 'OK'
+	$script:expectedInstallerMode = '--update'
 	$script:fixtureArchive = $archive
 	$script:release = [pscustomobject]@{
 		id = 100; draft = $false; prerelease = $false
@@ -70,6 +72,7 @@ try {
 		if ($Directory -eq $script:installed -and $script:readOld) { $value.version = '0.0.0.1' }
 		return $value
 	}
+	function Show-UpdateRequiredPrompt { return $script:updateChoice }
 	function Invoke-RestMethod { return $script:release }
 	function Invoke-WebRequest {
 		param($Uri, $OutFile, $TimeoutSec, $Headers, [switch]$UseBasicParsing)
@@ -78,9 +81,9 @@ try {
 	}
 	function Start-Process {
 		param($FilePath, $ArgumentList, $Verb, [switch]$Wait, [switch]$PassThru)
-		Assert-True ($Verb -eq 'RunAs' -and $Wait -and $ArgumentList[0] -eq '--update') 'installation uses update-only mode with UAC and waits for completion'
+		Assert-True ($Verb -eq 'RunAs' -and $Wait -and $ArgumentList[0] -eq $script:expectedInstallerMode) "installation uses $($script:expectedInstallerMode) mode with UAC and waits for completion"
 		$script:installs++
-		if ($script:installerExit -eq 0) { $script:readOld = $false }
+		if ($script:installerExit -eq 0 -and $script:expectedInstallerMode -eq '--update') { $script:readOld = $false }
 		return [pscustomobject]@{ ExitCode = $script:installerExit }
 	}
 	$game = Join-Path $temp 'Game\Engine\Binaries\Win64\UE4-Win64-Shipping.exe'
@@ -96,6 +99,19 @@ try {
 	$script:installerExit = 1
 	Assert-Rejected { Install-LatestRelease $installed $game } 'failed installer is reported rather than accepted'
 	Assert-True (-not (Test-Path -LiteralPath (Join-Path $installed 'update-state.json'))) 'failed update is not recorded as installed'
+
+	$script:installerExit = 0
+	$script:updateChoice = 'Cancel'
+	$script:expectedInstallerMode = '--revert'
+	$installsBeforeRevert = $script:installs
+	$declinedAndReverted = $false
+	try { Install-LatestRelease $installed $game } catch {
+		$declinedAndReverted = $_.Exception.Message -eq 'USER_DECLINED_UPDATE_REVERTED'
+	}
+	Assert-True $declinedAndReverted 'Cancel reports a successful factory revert to the launcher'
+	Assert-True ($script:installs -eq $installsBeforeRevert + 1) 'Cancel invokes the signed package installer in revert mode'
+	Assert-True (-not (Test-Path -LiteralPath (Join-Path $installed 'update-state.json'))) 'a declined update is not recorded as installed'
+
 	$release.assets[0].browser_download_url = 'https://example.invalid/untrusted.zip'
 	Assert-Rejected { Install-LatestRelease $installed $game } 'download URLs outside the fixed release repository are rejected'
 } finally {

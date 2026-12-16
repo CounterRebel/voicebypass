@@ -8,9 +8,11 @@
 #include <sddl.h>
 #include <userenv.h>
 #include <tlhelp32.h>
+#include <algorithm>
 #include <string>
 #include <vector>
 #include <fstream>
+#include <cwctype>
 #include "client_update.h"
 
 #pragma comment(lib, "shell32.lib")
@@ -54,6 +56,7 @@ FILETIME g_login_started_at{};
 std::wstring g_user_local_app_data;
 std::wstring g_install_dir;
 std::wstring g_login_path;
+std::wstring g_game_root;
 std::wstring g_game_path;
 
 std::wstring module_directory() {
@@ -138,6 +141,171 @@ bool copy_file(const std::wstring& source, const std::wstring& destination) {
 	return CopyFileW(source.c_str(), destination.c_str(), FALSE) != FALSE;
 }
 
+bool delete_file_if_present(const std::wstring& path) {
+	if (DeleteFileW(path.c_str())) return true;
+	return GetLastError() == ERROR_FILE_NOT_FOUND;
+}
+
+std::wstring factory_backup_root() {
+	const std::wstring program_data = known_folder(FOLDERID_ProgramData, nullptr);
+	return program_data.empty() ? std::wstring() : program_data + L"\\UT4VoiceClient\\FactoryBackup";
+}
+
+std::wstring factory_backup_directory(const std::wstring& game_root) {
+	const std::wstring root = factory_backup_root();
+	if (root.empty()) return {};
+	std::wstring normalized = game_root;
+	while (!normalized.empty() && (normalized.back() == L'\\' || normalized.back() == L'/')) normalized.pop_back();
+	for (wchar_t& character : normalized) character = static_cast<wchar_t>(towlower(character));
+	BYTE hash[32]{};
+	DWORD hash_size = sizeof(hash);
+	if (!CryptHashCertificate2(BCRYPT_SHA256_ALGORITHM, 0, nullptr,
+		reinterpret_cast<const BYTE*>(normalized.data()), static_cast<DWORD>(normalized.size() * sizeof(wchar_t)),
+		hash, &hash_size)) return {};
+	const std::string key = client_update::hex(hash, hash_size);
+	return root + L"\\" + std::wstring(key.begin(), key.end());
+}
+
+bool file_exists(const std::wstring& path) {
+	return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+bool write_game_root(const std::wstring& root, std::wstring& error) {
+	const std::wstring path = g_user_local_app_data + L"\\UT4VoiceClient\\game-root.bin";
+	HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_HIDDEN, nullptr);
+	if (file == INVALID_HANDLE_VALUE) {
+		error = L"Could not save the selected UT4 installation path for the uninstaller.";
+		return false;
+	}
+	DWORD written = 0;
+	const DWORD bytes = static_cast<DWORD>(root.size() * sizeof(wchar_t));
+	const bool saved = WriteFile(file, root.data(), bytes, &written, nullptr) && written == bytes;
+	CloseHandle(file);
+	if (!saved) error = L"Could not save the selected UT4 installation path for the uninstaller.";
+	return saved;
+}
+
+bool read_game_root(std::wstring& root) {
+	const std::wstring path = g_user_local_app_data + L"\\UT4VoiceClient\\game-root.bin";
+	HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (file == INVALID_HANDLE_VALUE) return false;
+	LARGE_INTEGER size{};
+	if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0 || size.QuadPart > 32768 ||
+		(size.QuadPart % sizeof(wchar_t)) != 0) {
+		CloseHandle(file);
+		return false;
+	}
+	std::vector<wchar_t> buffer(static_cast<size_t>(size.QuadPart / sizeof(wchar_t)));
+	DWORD read = 0;
+	const bool loaded = ReadFile(file, buffer.data(), static_cast<DWORD>(size.QuadPart), &read, nullptr) &&
+		read == static_cast<DWORD>(size.QuadPart);
+	CloseHandle(file);
+	if (!loaded || std::find(buffer.begin(), buffer.end(), L'\0') != buffer.end()) return false;
+	root.assign(buffer.begin(), buffer.end());
+	return !root.empty();
+}
+
+bool files_equal(const std::wstring& left, const std::wstring& right) {
+	std::vector<BYTE> first, second;
+	return client_update::read_file(left, first) && client_update::read_file(right, second) && first == second;
+}
+
+bool create_marker(const std::wstring& path) {
+	HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_HIDDEN, nullptr);
+	if (file == INVALID_HANDLE_VALUE) return false;
+	CloseHandle(file);
+	return true;
+}
+
+bool client_installation_recorded() {
+	return file_exists(g_user_local_app_data + L"\\UT4VoiceClient\\client-release.json");
+}
+
+bool migrate_legacy_factory_state(const std::wstring& name, const std::wstring& recovery) {
+	if (file_exists(recovery) || file_exists(recovery + L".absent")) return true;
+	const std::wstring legacy = factory_backup_root() + L"\\" + name;
+	if (file_exists(legacy)) return CopyFileW(legacy.c_str(), recovery.c_str(), TRUE) != FALSE;
+	if (file_exists(legacy + L".absent")) return create_marker(recovery + L".absent");
+	return true;
+}
+
+bool save_original_state(const std::wstring& live, const std::wstring& backup,
+	const std::wstring& recovery, const std::wstring& replacement, std::wstring& error) {
+	const std::wstring backup_absent = backup + L".absent";
+	const std::wstring recovery_absent = recovery + L".absent";
+	const bool live_exists = file_exists(live);
+	const bool live_is_replacement = live_exists && files_equal(live, replacement);
+	const bool recovery_exists = file_exists(recovery);
+	const bool recovery_marks_absent = file_exists(recovery_absent);
+	const bool durable_matches_live = live_exists ? (recovery_exists && files_equal(live, recovery)) : recovery_marks_absent;
+
+	// No installed-client record plus a different game state means UT4 was repaired or reinstalled.
+	// Refresh the durable baseline from that clean state, including the valid "file absent" case.
+	if (!client_installation_recorded() && !live_is_replacement && !durable_matches_live) {
+		if (!delete_file_if_present(recovery) || !delete_file_if_present(recovery_absent) ||
+			!delete_file_if_present(backup) || !delete_file_if_present(backup_absent)) {
+			error = L"Could not clear obsolete factory backup state.";
+			return false;
+		}
+		if (live_exists) {
+			if (!CopyFileW(live.c_str(), recovery.c_str(), FALSE) || !CopyFileW(live.c_str(), backup.c_str(), FALSE)) {
+				error = L"Could not save the reinstalled game's original DLL.";
+				return false;
+			}
+		} else if (!create_marker(recovery_absent) || !create_marker(backup_absent)) {
+			error = L"Could not record that the original game DLL was absent.";
+			return false;
+		}
+		return true;
+	}
+
+	if (recovery_exists && !files_equal(recovery, replacement)) {
+		if ((!file_exists(backup) || !files_equal(backup, recovery)) && !CopyFileW(recovery.c_str(), backup.c_str(), FALSE)) {
+			error = L"Could not restore the adjacent .original backup from durable recovery storage.";
+			return false;
+		}
+		if (!delete_file_if_present(backup_absent) || !delete_file_if_present(recovery_absent)) {
+			error = L"Could not repair factory backup state markers.";
+			return false;
+		}
+		return files_equal(backup, recovery);
+	}
+	if (recovery_marks_absent) {
+		if (!delete_file_if_present(backup) || !create_marker(backup_absent)) {
+			error = L"Could not restore the original absent-file state.";
+			return false;
+		}
+		return true;
+	}
+	if (file_exists(backup) && !files_equal(backup, replacement)) {
+		if (!CopyFileW(backup.c_str(), recovery.c_str(), FALSE) ||
+			!delete_file_if_present(backup_absent) || !delete_file_if_present(recovery_absent)) {
+			error = L"Could not rebuild durable recovery storage from the .original backup.";
+			return false;
+		}
+		return true;
+	}
+	if (file_exists(backup_absent)) {
+		if (!delete_file_if_present(recovery) || !create_marker(recovery_absent)) {
+			error = L"Could not rebuild the durable absent-file state.";
+			return false;
+		}
+		return true;
+	}
+	const size_t slash = live.find_last_of(L"\\/");
+	const std::wstring name = slash == std::wstring::npos ? live : live.substr(slash + 1);
+	if (client_installation_recorded() && live_is_replacement && !recovery_exists && !recovery_marks_absent &&
+		!file_exists(backup) && !file_exists(backup_absent) && _wcsicmp(name.c_str(), L"version.dll") == 0) {
+		if (!create_marker(recovery_absent) || !create_marker(backup_absent)) {
+			error = L"Could not migrate the legacy originally-absent version.dll state.";
+			return false;
+		}
+		return true;
+	}
+	error = L"No trustworthy original state is available. Repair or reinstall UT4, then run the Voice Client installer again.";
+	return false;
+}
+
 std::wstring current_user_sid() {
 	DWORD bytes = 0;
 	GetTokenInformation(g_interactive_user_token, TokenUser, nullptr, 0, &bytes);
@@ -207,6 +375,45 @@ bool is_directory(const std::wstring& path) {
 	return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
 }
 
+bool is_nonempty_file(const std::wstring& path) {
+	WIN32_FILE_ATTRIBUTE_DATA attributes{};
+	if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attributes) ||
+		(attributes.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) return false;
+	ULARGE_INTEGER size{};
+	size.HighPart = attributes.nFileSizeHigh;
+	size.LowPart = attributes.nFileSizeLow;
+	return size.QuadPart > 0;
+}
+
+bool has_saved_voice_account() {
+	return is_nonempty_file(g_user_local_app_data + L"\\UT4VoiceClient\\username.bin") &&
+		is_nonempty_file(g_user_local_app_data + L"\\UT4VoiceClient\\password.bin");
+}
+
+std::vector<std::wstring> default_ut4_roots() {
+	std::vector<std::wstring> roots;
+	std::vector<std::wstring> seen;
+	auto add_root = [&roots, &seen](const std::wstring& candidate) {
+		if (candidate.empty()) return;
+		for (const auto& existing : seen) {
+			if (_wcsicmp(existing.c_str(), candidate.c_str()) == 0) return;
+		}
+		seen.push_back(candidate);
+		roots.push_back(candidate);
+	};
+
+	wchar_t program_files[MAX_PATH]{};
+	if (SHGetFolderPathW(nullptr, CSIDL_PROGRAM_FILES, nullptr, SHGFP_TYPE_CURRENT, program_files) == S_OK) {
+		add_root(std::wstring(program_files) + L"\\UnrealTournament");
+	}
+	if (SHGetFolderPathW(nullptr, CSIDL_PROGRAM_FILESX86, nullptr, SHGFP_TYPE_CURRENT, program_files) == S_OK) {
+		add_root(std::wstring(program_files) + L"\\UnrealTournament");
+	}
+	add_root(L"C:\\Program Files\\UnrealTournament");
+	add_root(L"C:\\Program Files (x86)\\UnrealTournament");
+	return roots;
+}
+
 bool is_valid_ut4_root(const std::wstring& root) {
 	return is_directory(root + L"\\Engine") && is_directory(root + L"\\UnrealTournament");
 }
@@ -234,15 +441,16 @@ HICON find_ut4_icon() {
 	return LoadIcon(nullptr, IDI_APPLICATION);
 }
 
-void create_shortcut(const std::wstring& shortcut_path, const std::wstring& target,
+bool create_shortcut(const std::wstring& shortcut_path, const std::wstring& target,
 	const std::wstring& arguments, const std::wstring& description, const std::wstring& icon,
-	int show_command = SW_SHOWNORMAL) {
+	int show_command = SW_SHOWNORMAL, const std::wstring& working_directory = L"") {
 	IShellLinkW* link = nullptr;
 	IPersistFile* persist = nullptr;
 	HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
 		IID_IShellLinkW, reinterpret_cast<void**>(&link));
 	if (SUCCEEDED(hr)) hr = link->SetPath(target.c_str());
 	if (SUCCEEDED(hr) && !arguments.empty()) hr = link->SetArguments(arguments.c_str());
+	if (SUCCEEDED(hr) && !working_directory.empty()) hr = link->SetWorkingDirectory(working_directory.c_str());
 	if (SUCCEEDED(hr)) hr = link->SetDescription(description.c_str());
 	if (SUCCEEDED(hr)) hr = link->SetIconLocation(icon.c_str(), 0);
 	if (SUCCEEDED(hr)) hr = link->SetShowCmd(show_command);
@@ -250,6 +458,34 @@ void create_shortcut(const std::wstring& shortcut_path, const std::wstring& targ
 	if (SUCCEEDED(hr)) hr = persist->Save(shortcut_path.c_str(), TRUE);
 	if (persist) persist->Release();
 	if (link) link->Release();
+	return SUCCEEDED(hr);
+}
+
+bool create_client_shortcuts(const std::wstring& root, std::wstring& error) {
+	g_install_dir = g_user_local_app_data + L"\\UT4VoiceClient";
+	g_login_path = g_install_dir + L"\\voice_login.exe";
+	g_game_path = root + L"\\Engine\\Binaries\\Win64\\UE4-Win64-Shipping.exe";
+	const std::wstring uninstaller = g_install_dir + L"\\UT4VoiceClient-Uninstaller.exe";
+	if (!file_exists(g_login_path) || !file_exists(g_game_path) || !file_exists(uninstaller)) {
+		error = L"The installed Voice Client files are incomplete, so its desktop shortcuts could not be created.";
+		return false;
+	}
+	if (!write_game_root(root, error)) return false;
+	const std::wstring desktop = known_folder(FOLDERID_Desktop, g_interactive_user_token);
+	if (desktop.empty()) {
+		error = L"Windows could not locate the signed-in user's desktop to create Voice Client shortcuts.";
+		return false;
+	}
+	if (!create_shortcut(desktop + L"\\UT4 Voice Account Setup.lnk", g_login_path, L"",
+		L"Change the UT4 account used for automatic voice chat authentication", g_login_path) ||
+		!create_shortcut(desktop + L"\\UT4 Voice Client.lnk", g_login_path,
+			L"--launch-game \"" + g_game_path + L"\"", L"Start UT4 with voice chat", g_game_path, SW_HIDE) ||
+		!create_shortcut(desktop + L"\\UT4 Voice Client Uninstaller.lnk", uninstaller, L"",
+			L"Remove UT4 Voice Client", uninstaller)) {
+		error = L"Windows could not create one or more Voice Client desktop shortcuts.";
+		return false;
+	}
+	return true;
 }
 
 bool write_voice_ini_patch_script(const std::wstring& path) {
@@ -271,8 +507,14 @@ bool write_voice_ini_patch_script(const std::wstring& path) {
 }
 
 bool install_game_files(HWND window) {
-	std::wstring root = known_folder(FOLDERID_ProgramFiles, g_interactive_user_token) + L"\\UnrealTournament";
-	if (!is_valid_ut4_root(root)) {
+	std::wstring root;
+	for (const auto& candidate : default_ut4_roots()) {
+		if (is_valid_ut4_root(candidate)) {
+			root = candidate;
+			break;
+		}
+	}
+	if (root.empty()) {
 		set_status(L"Choose the UT4 installation folder...");
 		BROWSEINFOW browse{};
 		browse.hwndOwner = window;
@@ -295,6 +537,7 @@ bool install_game_files(HWND window) {
 		show_error(window, L"The selected folder is not valid. Choose the UT4 installation folder that directly contains both the Engine and UnrealTournament folders.");
 		return false;
 	}
+	g_game_root = root;
 	g_game_path = root + L"\\Engine\\Binaries\\Win64\\UE4-Win64-Shipping.exe";
 	if (GetFileAttributesW(g_game_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
 		set_status(L"Installation cancelled: the UT4 executable is missing.");
@@ -304,33 +547,42 @@ bool install_game_files(HWND window) {
 
 	set_status(L"Installing into the selected UT4 folder...");
 	const std::wstring suffix = L"\\UnrealTournament\\Plugins\\NotForLicensees\\Vivox\\Binaries\\Win64\\vivoxsdk_x64.dll";
-	for (const auto& file : std::vector<std::pair<std::wstring, std::wstring>>{
+	struct GameFile { const wchar_t* name; std::wstring target; };
+	const std::vector<GameFile> files{
 		{L"vivoxsdk_x64.dll", root + suffix},
-		{L"version.dll", root + L"\\Engine\\Binaries\\Win64\\version.dll"}}) {
-		const std::wstring source = module_directory() + L"\\" + file.first;
-		const std::wstring backup = file.second + L".original";
+		{L"version.dll", root + L"\\Engine\\Binaries\\Win64\\version.dll"}};
+	const std::wstring program_data = known_folder(FOLDERID_ProgramData, nullptr);
+	const std::wstring recovery_root = factory_backup_root();
+	const std::wstring recovery_directory = factory_backup_directory(root);
+	if (program_data.empty() || recovery_root.empty() || recovery_directory.empty() ||
+		!ensure_directory(program_data + L"\\UT4VoiceClient") || !ensure_directory(recovery_root) ||
+		!ensure_directory(recovery_directory)) {
+		show_error(window, L"Could not create the factory-file recovery storage. Installation was cancelled and no game files were changed."); return false;
+	}
+	for (const auto& file : files) {
+		const std::wstring source = module_directory() + L"\\" + file.name;
+		const std::wstring backup = file.target + L".original";
+		const std::wstring recovery = recovery_directory + L"\\" + file.name;
+		if (!migrate_legacy_factory_state(file.name, recovery)) {
+			show_error(window, L"Could not migrate the existing factory-file recovery copy."); return false;
+		}
 		if (GetFileAttributesW(source.c_str()) == INVALID_FILE_ATTRIBUTES) {
 			show_error(window, L"The package is missing a bundled voice DLL. Extract the complete updated ZIP."); return false;
 		}
-		if (GetFileAttributesW(file.second.c_str()) != INVALID_FILE_ATTRIBUTES &&
-			GetFileAttributesW(backup.c_str()) == INVALID_FILE_ATTRIBUTES && !CopyFileW(file.second.c_str(), backup.c_str(), TRUE)) {
-			show_error(window, L"Could not back up the game DLL. Close UT4 and run this installer as administrator using your own Windows account."); return false;
+		std::wstring recovery_error;
+		if (!save_original_state(file.target, backup, recovery, source, recovery_error)) {
+			show_error(window, recovery_error.c_str()); return false;
 		}
-		if (!CopyFileW(source.c_str(), file.second.c_str(), FALSE)) {
+		if (!CopyFileW(source.c_str(), file.target.c_str(), FALSE)) {
 			show_error(window, L"Could not install the voice DLL. Verify the selected UT4 folder, close UT4, and run this installer as administrator using your own Windows account."); return false;
 		}
 	}
 	return true;
 }
 
-bool apply_client_update(const std::wstring& root, const std::wstring& package, std::wstring& error) {
-	client_update::Payload payload;
-	if (!is_valid_ut4_root(root) || !client_update::verify_package(package, error, &payload)) {
-		if (error.empty()) error = L"The update target is not a UT4 installation.";
-		return false;
-	}
+bool is_game_running(std::wstring& error) {
 	HANDLE processes = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-	if (processes == INVALID_HANDLE_VALUE) { error = L"Could not check whether UT4 is running."; return false; }
+	if (processes == INVALID_HANDLE_VALUE) { error = L"Could not check whether UT4 is running."; return true; }
 	PROCESSENTRY32W entry{sizeof(entry)};
 	bool running = false;
 	bool enumerated = Process32FirstW(processes, &entry) != FALSE;
@@ -340,12 +592,109 @@ bool apply_client_update(const std::wstring& root, const std::wstring& package, 
 		} while (Process32NextW(processes, &entry));
 	}
 	CloseHandle(processes);
-	if (!enumerated || running) { error = L"Close UT4 before updating the voice client."; return false; }
+	if (!enumerated) { error = L"Could not check whether UT4 is running."; return true; }
+	return running;
+}
+
+// Restores the game's original Vivox SDK and version.dll from the .original
+// backups made by install_game_files, then removes the voice client's own
+// files and desktop shortcuts. Used when a player declines a required update,
+// so the game returns to its unmodified, factory-shipped behavior.
+bool revert_client_installation(const std::wstring& root, std::wstring& error) {
+	if (!is_valid_ut4_root(root)) { error = L"The revert target is not a UT4 installation."; return false; }
+	std::wstring running_error;
+	if (is_game_running(running_error)) {
+		error = running_error.empty() ? L"Close UT4 before reverting the voice client." : running_error;
+		return false;
+	}
+	const std::wstring suffix = L"\\UnrealTournament\\Plugins\\NotForLicensees\\Vivox\\Binaries\\Win64\\vivoxsdk_x64.dll";
+	struct GameFile { std::wstring target; const wchar_t* name; };
+	const std::vector<GameFile> files{
+		{root + suffix, L"vivoxsdk_x64.dll"},
+		{root + L"\\Engine\\Binaries\\Win64\\version.dll", L"version.dll"}};
+	const std::wstring program_data = known_folder(FOLDERID_ProgramData, nullptr);
+	const std::wstring recovery_root = factory_backup_root();
+	const std::wstring recovery_directory = factory_backup_directory(root);
+	if (program_data.empty() || recovery_root.empty() || recovery_directory.empty() ||
+		!ensure_directory(program_data + L"\\UT4VoiceClient") || !ensure_directory(recovery_root) ||
+		!ensure_directory(recovery_directory)) {
+		error = L"Could not access the factory-file recovery storage.";
+		return false;
+	}
+	for (const auto& file : files) {
+		const std::wstring backup = file.target + L".original";
+		const std::wstring recovery = recovery_directory + L"\\" + file.name;
+		if (!migrate_legacy_factory_state(file.name, recovery)) {
+			error = L"Could not migrate the existing factory-file recovery copy.";
+			return false;
+		}
+		const std::wstring replacement = module_directory() + L"\\" + file.name;
+		if (!save_original_state(file.target, backup, recovery, replacement, error)) return false;
+	}
+	for (const auto& file : files) {
+		const std::wstring recovery = recovery_directory + L"\\" + file.name;
+		if (file_exists(recovery + L".absent")) {
+			if (!delete_file_if_present(file.target)) {
+				error = L"Could not remove a Voice Client DLL that was absent from the original game.";
+				return false;
+			}
+		} else if (!CopyFileW(recovery.c_str(), file.target.c_str(), FALSE)) {
+			error = L"Could not restore the original game files. Close UT4 and run this action as administrator.";
+			return false;
+		}
+	}
+	bool cleaned = true;
+	const std::wstring directory = g_user_local_app_data + L"\\UT4VoiceClient";
+	for (const wchar_t* name : {L"voice_login.exe", L"UT4VoiceClient-GUI-Installer.exe", L"Start-UT4Voice.ps1",
+		L"Ensure-Voice-Ini.ps1", L"client-release.json", L"client-release.p7s", L"update-state.json", L"update.log",
+		L"game-root.bin", L"version.dll", L"vivoxsdk_x64.dll", L"username.bin", L"password.bin", L"game-exchange-code.bin"}) {
+		if (!delete_file_if_present(directory + L"\\" + name)) cleaned = false;
+	}
+	RemoveDirectoryW(directory.c_str());
+	const std::wstring relay_directory = g_user_local_app_data + L"\\UT4VoiceRelay";
+	if (!delete_file_if_present(relay_directory + L"\\relay-ticket.bin")) cleaned = false;
+	if (!delete_file_if_present(relay_directory + L"\\relay-ticket.bin.transport-key")) cleaned = false;
+	RemoveDirectoryW(relay_directory.c_str());
+	const std::wstring desktop = known_folder(FOLDERID_Desktop, g_interactive_user_token);
+	if (!desktop.empty()) {
+		if (!delete_file_if_present(desktop + L"\\UT4 Voice Account Setup.lnk")) cleaned = false;
+		if (!delete_file_if_present(desktop + L"\\UT4 Voice Client.lnk")) cleaned = false;
+		if (!delete_file_if_present(desktop + L"\\UT4 Voice Client Uninstaller.lnk")) cleaned = false;
+		const std::wstring working_directory = root + L"\\Engine\\Binaries\\Win64";
+		const std::wstring game = working_directory + L"\\UE4-Win64-Shipping.exe";
+		const std::wstring shortcut = desktop + L"\\Unreal Tournament 4.lnk";
+		if (!create_shortcut(shortcut, game, L"UnrealTournament -epicapp=UnrealTournamentDev -epicenv=Prod -EpicPortal",
+			L"Start Unreal Tournament 4", game, SW_SHOWNORMAL, working_directory)) cleaned = false;
+	}
+	if (!cleaned) {
+		error = L"The original game files were restored, but some Voice Client files could not be removed. Close related programs and remove the remaining files manually.";
+		return false;
+	}
+	return true;
+}
+
+void launch_account_setup(HWND window);
+
+bool apply_client_update(const std::wstring& root, const std::wstring& package, std::wstring& error,
+	bool check_running_process = true) {
+	client_update::Payload payload;
+	if (!is_valid_ut4_root(root) || !client_update::verify_package(package, error, &payload)) {
+		if (error.empty()) error = L"The update target is not a UT4 installation.";
+		return false;
+	}
+	std::wstring running_error;
+	if (check_running_process && is_game_running(running_error)) {
+		error = running_error.empty() ? L"Close UT4 before updating the voice client." : running_error;
+		return false;
+	}
 	const std::wstring directory = g_user_local_app_data + L"\\UT4VoiceClient";
 	if (!ensure_directory(directory)) { error = L"The installed client directory is unavailable."; return false; }
 	std::vector<std::pair<std::wstring, std::wstring>> files{
 		{L"version.dll", root + L"\\Engine\\Binaries\\Win64\\version.dll"},
-		{L"vivoxsdk_x64.dll", root + L"\\UnrealTournament\\Plugins\\NotForLicensees\\Vivox\\Binaries\\Win64\\vivoxsdk_x64.dll"}};
+		{L"vivoxsdk_x64.dll", root + L"\\UnrealTournament\\Plugins\\NotForLicensees\\Vivox\\Binaries\\Win64\\vivoxsdk_x64.dll"},
+		{L"version.dll", directory + L"\\version.dll"},
+		{L"vivoxsdk_x64.dll", directory + L"\\vivoxsdk_x64.dll"},
+		{L"UT4VoiceClient-GUI-Installer.exe", directory + L"\\UT4VoiceClient-Uninstaller.exe"}};
 	for (const auto& name : {L"voice_login.exe", L"Start-UT4Voice.ps1", L"client-release.json", L"client-release.p7s"})
 		files.emplace_back(name, directory + L"\\" + name);
 	const std::wstring suffix = L".voice-update-" + std::to_wstring(GetCurrentProcessId());
@@ -436,11 +785,17 @@ void install(HWND window) {
 		set_status(L"Installation failed.");
 		return;
 	}
-	for (const auto& name : {L"Start-UT4Voice.ps1", L"client-release.json", L"client-release.p7s"}) {
+	for (const auto& name : {L"Start-UT4Voice.ps1", L"client-release.json", L"client-release.p7s",
+		L"version.dll", L"vivoxsdk_x64.dll"}) {
 		if (!copy_file(module_directory() + L"\\" + name, g_install_dir + L"\\" + name)) {
-			show_error(window, L"Could not install the automatic updater. Installation is incomplete.");
+			show_error(window, L"Could not install the automatic updater and uninstaller files. Installation is incomplete.");
 			return;
 		}
+	}
+	if (!copy_file(module_directory() + L"\\UT4VoiceClient-GUI-Installer.exe",
+		g_install_dir + L"\\UT4VoiceClient-Uninstaller.exe")) {
+		show_error(window, L"Could not install the Voice Client uninstaller. Installation is incomplete.");
+		return;
 	}
 	if (!write_voice_ini_patch_script(g_install_dir + L"\\Ensure-Voice-Ini.ps1")) {
 		EnableWindow(g_install_button, TRUE);
@@ -457,48 +812,78 @@ void install(HWND window) {
 		set_status(L"Installation incomplete.");
 		return;
 	}
-	std::wstring desktop = known_folder(FOLDERID_Desktop, g_interactive_user_token);
-	if (!desktop.empty()) {
-		create_shortcut(desktop + L"\\UT4 Voice Account Setup.lnk", g_login_path, L"",
-			L"Set up UT4 automatic voice chat authentication", g_login_path);
-		create_shortcut(desktop + L"\\UT4 Voice Client.lnk", g_login_path,
-			L"--launch-game \"" + g_game_path + L"\"", L"Start UT4 with voice chat",
-			g_game_path, SW_HIDE);
+	std::wstring shortcut_error;
+	if (!create_client_shortcuts(g_game_root, shortcut_error)) {
+		EnableWindow(g_install_button, TRUE);
+		show_error(window, shortcut_error.c_str());
+		set_status(L"Installation incomplete.");
+		return;
 	}
 
 	set_status(L"Installation complete. You can now set up your UT4 account.");
 	EnableWindow(g_launch_button, TRUE);
 	EnableWindow(g_install_button, FALSE);
-	show_info(window, L"UT4 Voice Client was installed for this Windows user.\n\nClick 'Set Up Account' and enter your UT4 username and password in the masked setup window. The installer does not see or store your password.");
+	show_info(window, L"UT4 Voice Client was installed for this Windows user.\n\nIf no account is saved, the account setup window will open automatically. Use the desktop 'UT4 Voice Account Setup' shortcut later only to change accounts. The installer does not see or store your password.");
+	if (!has_saved_voice_account()) launch_account_setup(window);
 }
 
-void launch_account_setup(HWND window) {
-	if (g_login_process) return;
-	if (g_login_path.empty() || GetFileAttributesW(g_login_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
-		show_error(window, L"Install the voice client before starting account setup.");
-		return;
+bool start_account_setup_process(HANDLE* process_handle, std::wstring& error) {
+	const std::wstring install_dir = g_user_local_app_data + L"\\UT4VoiceClient";
+	const std::wstring login_path = install_dir + L"\\voice_login.exe";
+	if (!file_exists(login_path)) {
+		error = L"The installed voice account setup program is missing.";
+		return false;
 	}
-	std::wstring command_line = L"\"" + g_login_path + L"\"";
+	std::wstring command_line = L"\"" + login_path + L"\"";
 	std::vector<wchar_t> mutable_command(command_line.begin(), command_line.end());
 	mutable_command.push_back(L'\0');
 	STARTUPINFOW startup{sizeof(startup)};
 	PROCESS_INFORMATION process{};
 	LPVOID environment = nullptr;
 	if (!CreateEnvironmentBlock(&environment, g_interactive_user_token, FALSE)) {
-		show_error(window, L"Windows could not create the signed-in user's account-setup environment.");
-		return;
+		error = L"Windows could not create the signed-in user's account-setup environment.";
+		return false;
 	}
-	GetSystemTimeAsFileTime(&g_login_started_at);
 	BOOL launched = CreateProcessWithTokenW(g_interactive_user_token, LOGON_WITH_PROFILE,
-		g_login_path.c_str(), mutable_command.data(), CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT,
-		environment, g_install_dir.c_str(), &startup, &process);
+		login_path.c_str(), mutable_command.data(), CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT,
+		environment, install_dir.c_str(), &startup, &process);
 	DestroyEnvironmentBlock(environment);
 	if (!launched) {
-		show_error(window, L"Windows could not start voice_login.exe as the signed-in desktop user.");
-		return;
+		error = L"Windows could not start voice_login.exe as the signed-in desktop user.";
+		return false;
 	}
 	CloseHandle(process.hThread);
-	g_login_process = process.hProcess;
+	if (process_handle) *process_handle = process.hProcess;
+	else CloseHandle(process.hProcess);
+	return true;
+}
+
+bool run_account_setup_and_wait(std::wstring& error) {
+	HANDLE process = nullptr;
+	if (!start_account_setup_process(&process, error)) return false;
+	const DWORD wait_result = WaitForSingleObject(process, INFINITE);
+	DWORD exit_code = 1;
+	const bool completed = wait_result == WAIT_OBJECT_0 && GetExitCodeProcess(process, &exit_code);
+	CloseHandle(process);
+	if (!completed) {
+		error = L"Windows could not wait for voice account setup to complete.";
+		return false;
+	}
+	if (exit_code != 0 || !has_saved_voice_account()) {
+		error = L"The update was installed, but voice account setup was not completed. Use the 'UT4 Voice Account Setup' desktop shortcut to try again.";
+		return false;
+	}
+	return true;
+}
+
+void launch_account_setup(HWND window) {
+	if (g_login_process) return;
+	GetSystemTimeAsFileTime(&g_login_started_at);
+	std::wstring error;
+	if (!start_account_setup_process(&g_login_process, error)) {
+		show_error(window, error.c_str());
+		return;
+	}
 	EnableWindow(g_launch_button, FALSE);
 	set_status(L"Account setup is running. Complete the login window...");
 	SetTimer(window, kLoginPollTimer, 250, nullptr);
@@ -625,6 +1010,15 @@ bool relaunch_as_administrator() {
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
+	const std::wstring executable_name = [&]() {
+		wchar_t path[MAX_PATH]{};
+		DWORD length = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+		if (length == 0 || length >= ARRAYSIZE(path)) return std::wstring();
+		std::wstring full(path, length);
+		const size_t slash = full.find_last_of(L"\\/");
+		return slash == std::wstring::npos ? full : full.substr(slash + 1);
+	}();
+	const bool uninstall_mode = _wcsicmp(executable_name.c_str(), L"UT4VoiceClient-Uninstaller.exe") == 0;
 	if (!is_running_as_administrator()) {
 		if (!relaunch_as_administrator()) {
 			MessageBoxW(nullptr, L"Administrator permission is required to install files into the UT4 folder.",
@@ -644,16 +1038,81 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
 		return 1;
 	}
 
+	if (uninstall_mode) {
+		const int choice = MessageBoxW(nullptr,
+			L"Are you sure you want to uninstall the UT4 Voice Client?\n\nThis restores UT4's factory game files, removes saved voice credentials and client shortcuts, and leaves the standard UT4 game shortcut available.",
+			L"Uninstall UT4 Voice Client", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+		if (choice != IDYES) {
+			CloseHandle(g_interactive_user_token);
+			CoUninitialize();
+			return 0;
+		}
+		std::wstring root;
+		if (!read_game_root(root) || !is_valid_ut4_root(root)) root.clear();
+		if (root.empty()) {
+			for (const auto& candidate : default_ut4_roots()) {
+				if (is_valid_ut4_root(candidate)) { root = candidate; break; }
+			}
+		}
+		if (root.empty()) {
+			BROWSEINFOW browse{};
+			browse.lpszTitle = L"Choose the UT4 folder that contains Engine and UnrealTournament";
+			browse.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+			PIDLIST_ABSOLUTE folder = SHBrowseForFolderW(&browse);
+			wchar_t selected[MAX_PATH]{};
+			if (folder && SHGetPathFromIDListW(folder, selected)) root = selected;
+			if (folder) CoTaskMemFree(folder);
+		}
+		std::wstring error;
+		const bool removed = !root.empty() && revert_client_installation(root, error);
+		if (removed) {
+			const std::wstring uninstaller = g_user_local_app_data + L"\\UT4VoiceClient\\UT4VoiceClient-Uninstaller.exe";
+			MoveFileExW(uninstaller.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+		}
+		if (!removed) show_error(nullptr, error.empty() ? L"UT4 Voice Client was not uninstalled." : error.c_str());
+		CloseHandle(g_interactive_user_token);
+		CoUninitialize();
+		return removed ? 0 : 1;
+	}
+
 	int argument_count = 0;
 	LPWSTR* arguments = CommandLineToArgvW(GetCommandLineW(), &argument_count);
 	if (arguments && argument_count == 3 && std::wstring(arguments[1]) == L"--update") {
+		const std::wstring root = arguments[2];
 		std::wstring error;
-		bool updated = apply_client_update(arguments[2], module_directory(), error);
+		bool updated = apply_client_update(root, module_directory(), error);
 		LocalFree(arguments);
-		if (!updated) show_error(nullptr, error.c_str());
+		int result = updated ? 0 : 1;
+		if (!updated) {
+			show_error(nullptr, error.c_str());
+		} else {
+			std::wstring shortcut_error;
+			if (!create_client_shortcuts(root, shortcut_error)) show_error(nullptr, shortcut_error.c_str());
+			if (!has_saved_voice_account()) {
+				std::wstring setup_error;
+				if (!run_account_setup_and_wait(setup_error)) {
+					show_error(nullptr, setup_error.c_str());
+					result = 2;
+				}
+			}
+		}
 		CloseHandle(g_interactive_user_token);
 		CoUninitialize();
-		return updated ? 0 : 1;
+		return result;
+	}
+	if (arguments && argument_count == 3 && std::wstring(arguments[1]) == L"--revert") {
+		std::wstring error;
+		bool reverted = revert_client_installation(arguments[2], error);
+		if (reverted) {
+			const std::wstring directory = g_user_local_app_data + L"\\UT4VoiceClient";
+			DeleteFileW((directory + L"\\UT4VoiceClient-Uninstaller.exe").c_str());
+			RemoveDirectoryW(directory.c_str());
+		}
+		LocalFree(arguments);
+		if (!reverted) show_error(nullptr, error.c_str());
+		CloseHandle(g_interactive_user_token);
+		CoUninitialize();
+		return reverted ? 0 : 1;
 	}
 	if (arguments) LocalFree(arguments);
 

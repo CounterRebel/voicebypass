@@ -8,6 +8,15 @@ $PublisherThumbprint = '75124CE39DA8C5ADCA4D2A9A2BB969F418B1B661'
 $PayloadFiles = @('voice_login.exe', 'version.dll', 'vivoxsdk_x64.dll', 'UT4VoiceClient-GUI-Installer.exe', 'Start-UT4Voice.ps1')
 $PackageFiles = $PayloadFiles + @('client-release.json', 'client-release.p7s')
 
+function Get-Sha256Hash([string]$Path) {
+	$stream = [IO.File]::OpenRead($Path)
+	try {
+		$sha256 = [Security.Cryptography.SHA256]::Create()
+		try { return ([BitConverter]::ToString($sha256.ComputeHash($stream))).Replace('-', '') }
+		finally { $sha256.Dispose() }
+	} finally { $stream.Dispose() }
+}
+
 function Read-VerifiedManifest([string]$Directory) {
 	Add-Type -AssemblyName System.Security
 	$content = [IO.File]::ReadAllBytes((Join-Path $Directory 'client-release.json'))
@@ -30,11 +39,21 @@ function Read-VerifiedManifest([string]$Directory) {
 function Test-UpdatePackage([string]$Directory) {
 	$manifest = Read-VerifiedManifest $Directory
 	foreach ($name in $PayloadFiles) {
-		if ((Get-FileHash -LiteralPath (Join-Path $Directory $name) -Algorithm SHA256).Hash -ne $manifest.$name) {
+		if ((Get-Sha256Hash (Join-Path $Directory $name)) -ne $manifest.$name) {
 			throw "Update hash mismatch: $name"
 		}
 	}
 	return $manifest
+}
+
+function Show-UpdateRequiredPrompt([string]$Version) {
+	Add-Type -AssemblyName System.Windows.Forms
+	return [Windows.Forms.MessageBox]::Show(
+		"A new version of the UT4 Voice Client is available (v$Version).`n`n" +
+		"To keep voice chat working correctly for everyone and keep all players in sync, you need to update before using the Voice Client.`n`n" +
+		"Click OK to install the update now and continue using the Voice Client.`n`n" +
+		"Click Cancel to skip the update. UT4 will revert to its factory settings and a standard Unreal Tournament 4 desktop shortcut will be created. You can still play, but without the Voice Client's gameplay and voice chat improvements. If you want to use the Voice Client again later, you'll need to install it fresh.",
+		'UT4 Voice Client - Update Required', 'OKCancel', 'Warning')
 }
 
 function Expand-UpdatePackage([string]$Archive, [string]$Destination) {
@@ -89,9 +108,16 @@ function Install-LatestRelease([string]$InstalledDirectory, [string]$Executable)
 		Expand-UpdatePackage $archive $package
 		$candidate = Test-UpdatePackage $package
 		if ([version]$candidate.version -gt [version]$current.version) {
+			$choice = Show-UpdateRequiredPrompt $candidate.version
 			$root = [IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $Executable) '..\..\..'))
 			$installer = Join-Path $package 'UT4VoiceClient-GUI-Installer.exe'
+			if ($choice -ne 'OK') {
+				$process = Start-Process -FilePath $installer -ArgumentList @('--revert', ('"' + $root + '"')) -Verb RunAs -Wait -PassThru
+				if ($process.ExitCode -ne 0) { throw "The revert installer failed (exit $($process.ExitCode))." }
+				throw 'USER_DECLINED_UPDATE_REVERTED'
+			}
 			$process = Start-Process -FilePath $installer -ArgumentList @('--update', ('"' + $root + '"')) -Verb RunAs -Wait -PassThru
+			if ($process.ExitCode -eq 2) { throw 'The update installed, but voice account setup was not completed.' }
 			if ($process.ExitCode -ne 0) { throw "The update installer failed (exit $($process.ExitCode))." }
 			$installed = Read-VerifiedManifest $InstalledDirectory
 			if ($installed.version -ne $candidate.version) { throw 'The installed update version was not verified.' }
@@ -101,6 +127,15 @@ function Install-LatestRelease([string]$InstalledDirectory, [string]$Executable)
 	} finally {
 		Remove-Item -LiteralPath $staging -Recurse -Force
 	}
+}
+
+function Test-SavedVoiceAccount([string]$Directory) {
+	$username = Join-Path $Directory 'username.bin'
+	$password = Join-Path $Directory 'password.bin'
+	return (Test-Path -LiteralPath $username -PathType Leaf) -and
+		(Test-Path -LiteralPath $password -PathType Leaf) -and
+		((Get-Item -LiteralPath $username).Length -gt 0) -and
+		((Get-Item -LiteralPath $password).Length -gt 0)
 }
 
 function Start-VoiceClient {
@@ -126,6 +161,10 @@ function Start-VoiceClient {
 			Install-LatestRelease $directory $GamePath
 			Add-Content -LiteralPath $log -Value ("{0:u} Update check completed." -f [datetime]::Now)
 		} catch {
+			if ($_.Exception.Message -eq 'USER_DECLINED_UPDATE_REVERTED') {
+				$null = Start-Process -FilePath $GamePath
+				return
+			}
 			Add-Content -LiteralPath $log -Value ("{0:u} Update failed: {1}" -f [datetime]::Now, $_.Exception.Message)
 			$answer = [Windows.Forms.MessageBox]::Show(
 				"The voice client could not check for or install updates:`n`n$($_.Exception.Message)`n`nStart the installed version anyway?",
@@ -133,6 +172,10 @@ function Start-VoiceClient {
 			if ($answer -ne 'Yes') { return }
 		}
 		$launcher = Join-Path $directory 'voice_login.exe'
+		if (-not (Test-SavedVoiceAccount $directory)) {
+			$null = Start-Process -FilePath $launcher
+			return
+		}
 		$null = Start-Process -FilePath $launcher -ArgumentList @('--launch-game-ready', ('"' + $GamePath + '"')) -WindowStyle Hidden
 	} catch {
 		Add-Content -LiteralPath $log -Value ("{0:u} Startup failed: {1}" -f [datetime]::Now, $_.Exception.Message)

@@ -14,7 +14,9 @@ account enrollment saves the transport credential and ticket using DPAPI.
 3. Read the disclaimer in the installer and tick the agreement box.
 4. Click Install. The default UT4 installation folder is detected automatically.
    If UT4 is installed elsewhere, choose the folder that directly contains both
-   Engine and UnrealTournament. Then click Set Up Account.
+   Engine and UnrealTournament. If no account is already saved, account setup
+   opens automatically. Use the desktop "UT4 Voice Account Setup" shortcut later
+   only when changing accounts.
 5. Enter the player's UT4 username and password in the masked console window.
    Usernames may contain spaces and letters from any language; account input is
    read as Unicode and transmitted as UTF-8 without changing those characters.
@@ -36,9 +38,14 @@ account enrollment saves the transport credential and ticket using DPAPI.
    shortcut to replace missing or outdated saved credentials.
 8. The same shortcut checks the latest stable GitHub release before starting
    UT4. New signed client releases install automatically; approve Windows'
-   administrator prompt when game DLLs need updating. Account credentials are
-   preserved. Updates are never applied while UT4 is running. An unavailable
-   update service displays a warning and lets you start the installed version.
+   administrator prompt when game DLLs need updating. If no saved account is
+   present after an update, account setup opens automatically. Account
+   credentials are preserved. Updates are never applied while UT4 is running.
+   An unavailable update service displays a warning and lets you start the
+   installed version.
+9. Use the "UT4 Voice Client Uninstaller" desktop shortcut to remove the client.
+   It always asks for confirmation before restoring factory UT4 files, deleting
+   saved credentials, and removing Voice Client shortcuts.
 
 In deathmatch, voice and speaking indicators are shared with players in the
 same match. Team modes remain team-scoped. Push-to-talk and player mute still

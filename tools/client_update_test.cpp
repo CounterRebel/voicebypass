@@ -17,6 +17,10 @@ void write_old(const fs::path& path) {
 	fs::create_directories(path.parent_path());
 	std::ofstream(path, std::ios::binary) << "previous-file";
 }
+void write_text(const fs::path& path, const char* text) {
+	fs::create_directories(path.parent_path());
+	std::ofstream(path, std::ios::binary | std::ios::trunc) << text;
+}
 bool is_old(const fs::path& path) {
 	std::ifstream input(path, std::ios::binary);
 	return std::string(std::istreambuf_iterator<char>(input), {}) == "previous-file";
@@ -40,23 +44,32 @@ int wmain(int argc, wchar_t** argv) {
 	const fs::path client = fs::path(g_user_local_app_data) / L"UT4VoiceClient";
 	const fs::path proxy = root / L"Engine\\Binaries\\Win64\\version.dll";
 	const fs::path sdk = root / L"UnrealTournament\\Plugins\\NotForLicensees\\Vivox\\Binaries\\Win64\\vivoxsdk_x64.dll";
-	std::vector<fs::path> targets{proxy, sdk};
-	for (const auto& name : {L"voice_login.exe", L"Start-UT4Voice.ps1", L"client-release.json", L"client-release.p7s"})
+	std::vector<fs::path> targets{proxy, sdk, client / L"version.dll", client / L"vivoxsdk_x64.dll"};
+	for (const auto& name : {L"voice_login.exe", L"UT4VoiceClient-Uninstaller.exe", L"Start-UT4Voice.ps1", L"client-release.json", L"client-release.p7s"})
 		targets.push_back(client / name);
 	for (const auto& path : targets) write_old(path);
+	const fs::path username = client / L"username.bin";
 	const fs::path credential = client / L"password.bin";
 	write_old(credential);
+	check(!has_saved_voice_account(), "a partial saved account triggers account setup");
+	write_old(username);
+	check(has_saved_voice_account(), "nonempty username and password are recognized as a saved account");
+	write_text(username, "");
+	check(!has_saved_voice_account(), "an empty credential file triggers account setup");
+	write_old(username);
 
 	HANDLE locked = CreateFileW(sdk.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
 	check(locked != INVALID_HANDLE_VALUE, "lock a disposable game DLL to simulate a running game");
-	check(!apply_client_update(root.wstring(), package.wstring(), error), "locked game DLL rejects the update");
+	check(!apply_client_update(root.wstring(), package.wstring(), error, false), "locked game DLL rejects the update");
 	if (locked != INVALID_HANDLE_VALUE) CloseHandle(locked);
 	for (const auto& path : targets) check(is_old(path), "failed update rolls back all previously replaced files");
 	check(is_old(credential), "failed update preserves account credentials");
 
 	error.clear();
-	check(apply_client_update(root.wstring(), package.wstring(), error), "update succeeds after the disposable DLL is unlocked");
+	check(apply_client_update(root.wstring(), package.wstring(), error, false), "update succeeds after the disposable DLL is unlocked");
 	for (const auto& path : targets) check(equal(path, package / path.filename()), "installed file exactly matches its signed payload");
+	check(equal(client / L"UT4VoiceClient-Uninstaller.exe", package / L"UT4VoiceClient-GUI-Installer.exe"),
+		"the compatible update payload installs its verified installer bytes as the uninstaller");
 	check(is_old(credential), "successful update preserves account credentials");
 
 	const fs::path modified = scratch / L"ModifiedPackage";
@@ -67,10 +80,77 @@ int wmain(int argc, wchar_t** argv) {
 	std::ofstream(modified / L"voice_login.exe", std::ios::binary | std::ios::app) << "tampered";
 	error.clear();
 	check(!client_update::verify_package(modified.wstring(), error), "modified executable is rejected before elevated installation");
-	check(!apply_client_update(root.wstring(), modified.wstring(), error), "an invalid payload cannot be installed");
+	check(!apply_client_update(root.wstring(), modified.wstring(), error, false), "an invalid payload cannot be installed");
 	check(equal(proxy, package / L"version.dll"), "rejected payload leaves the installed DLL unchanged");
 	for (const auto& entry : fs::recursive_directory_iterator(root))
 		check(entry.path().filename().wstring().find(L".voice-update-") == std::wstring::npos, "transaction staging and backups are cleaned up");
+
+	const fs::path recovery_root = scratch / L"RecoveryTest";
+	const fs::path recovery_live = recovery_root / L"game.dll";
+	const fs::path recovery_backup = recovery_root / L"game.dll.original";
+	const fs::path recovery_durable = recovery_root / L"FactoryBackup" / L"game.dll";
+	const fs::path recovery_replacement = recovery_root / L"package.dll";
+	write_text(recovery_live, "voice-client-file");
+	write_text(recovery_replacement, "voice-client-file");
+	write_text(recovery_durable, "factory-file");
+	error.clear();
+	check(save_original_state(recovery_live.wstring(), recovery_backup.wstring(), recovery_durable.wstring(), recovery_replacement.wstring(), error),
+		"deleted adjacent backup is restored from durable recovery storage");
+	check(equal(recovery_backup, recovery_durable), "restored adjacent backup exactly matches durable recovery storage");
+	write_text(recovery_backup, "voice-client-file");
+	error.clear();
+	check(save_original_state(recovery_live.wstring(), recovery_backup.wstring(), recovery_durable.wstring(), recovery_replacement.wstring(), error),
+		"replacement bytes cannot poison the adjacent backup");
+	check(equal(recovery_backup, recovery_durable), "poisoned adjacent backup is repaired with original bytes");
+	write_text(recovery_durable, "voice-client-file");
+	write_text(recovery_backup, "factory-file");
+	error.clear();
+	check(save_original_state(recovery_live.wstring(), recovery_backup.wstring(), recovery_durable.wstring(), recovery_replacement.wstring(), error),
+		"replacement bytes cannot poison durable recovery storage");
+	check(equal(recovery_backup, recovery_durable), "durable recovery storage is rebuilt from the adjacent original");
+	write_text(recovery_durable, "voice-client-file");
+	write_text(recovery_backup, "voice-client-file");
+	error.clear();
+	check(!save_original_state(recovery_live.wstring(), recovery_backup.wstring(), recovery_durable.wstring(), recovery_replacement.wstring(), error),
+		"recovery refuses replacement bytes in live, adjacent, and durable locations");
+
+	fs::remove(client / L"client-release.json");
+	write_text(recovery_live, "fresh-reinstall-file");
+	fs::remove(recovery_backup);
+	error.clear();
+	check(save_original_state(recovery_live.wstring(), recovery_backup.wstring(), recovery_durable.wstring(), recovery_replacement.wstring(), error),
+		"a clean game reinstall refreshes obsolete durable recovery state");
+	check(equal(recovery_live, recovery_durable) && equal(recovery_live, recovery_backup),
+		"refreshed recovery state exactly matches the reinstalled game file");
+	fs::remove(recovery_live);
+	fs::remove(recovery_backup);
+	error.clear();
+	check(save_original_state(recovery_live.wstring(), recovery_backup.wstring(), recovery_durable.wstring(), recovery_replacement.wstring(), error),
+		"a clean reinstall records that an original DLL was absent");
+	check(fs::exists(recovery_durable.wstring() + L".absent") && fs::exists(recovery_backup.wstring() + L".absent"),
+		"absent original state is durable and adjacent to the game target");
+
+	write_old(client / L"client-release.json");
+	const fs::path legacy_root = scratch / L"LegacyAbsent";
+	const fs::path legacy_live = legacy_root / L"version.dll";
+	const fs::path legacy_backup = legacy_root / L"version.dll.original";
+	const fs::path legacy_recovery = legacy_root / L"FactoryBackup\\version.dll";
+	const fs::path legacy_replacement = legacy_root / L"package\\version.dll";
+	fs::create_directories(legacy_recovery.parent_path());
+	write_text(legacy_live, "voice-client-file");
+	write_text(legacy_replacement, "voice-client-file");
+	error.clear();
+	check(save_original_state(legacy_live.wstring(), legacy_backup.wstring(), legacy_recovery.wstring(), legacy_replacement.wstring(), error),
+		"legacy installs migrate an originally absent version.dll without an old marker");
+	check(fs::exists(legacy_backup.wstring() + L".absent") && fs::exists(legacy_recovery.wstring() + L".absent"),
+		"legacy absent version.dll migration creates adjacent and durable markers");
+
+	std::wstring saved_root;
+	error.clear();
+	check(write_game_root(L"D:\\Games\\CustomUT4", error) && read_game_root(saved_root) && saved_root == L"D:\\Games\\CustomUT4",
+		"the uninstaller preserves the exact custom UT4 installation path");
+	check(factory_backup_directory(L"C:\\Games\\UT4") != factory_backup_directory(L"D:\\UT4"),
+		"different custom game paths use isolated durable recovery directories");
 	fs::remove_all(scratch);
 	return failures ? 1 : 0;
 }

@@ -151,15 +151,23 @@ certificate store. The build reuses the already built voice DLLs in
  dist\UT4VoiceClient-GUI; rebuild those first if their sources changed.
 Publish dist\UT4VoiceClient-GUI.zip as the normal full installer package and
  dist\UT4VoiceClient-update.zip (keep this exact asset name) on the same stable
-release in CounterRebel/voicebypass-installer. Drafts/prereleases are excluded.
-Do not overwrite a package version; increase it for every new payload.
+release in CounterRebel/voicebypass-installer. The full package includes the
+signed UT4VoiceClient-Uninstaller.exe. For compatibility with older launchers,
+the update package carries the same signed executable as its installer; update
+mode copies those verified bytes to UT4VoiceClient-Uninstaller.exe. Full installs
+and updates create the "UT4 Voice Client Uninstaller" desktop shortcut. The
+uninstaller always requires confirmation before restoring factory game files
+and removing saved client data. Drafts/prereleases are excluded. Do not
+overwrite a package version; increase it for every new payload.
 The updater checks on each launch, validates the detached CMS publisher
 signature and SHA-256 hashes, refuses downgrades, and invokes the installer
 in --update mode. The elevated installer independently verifies the same
-signature and hashes and rolls back replacements on failure. No machine-wide
-certificate trust is added. Only bundled program files are updated; saved
-accounts and server settings are preserved. Windows can still require UAC.
-Existing installations need this updater-capable package installed once.
+signature and hashes and rolls back replacements on failure. If no saved voice
+account exists after an install or update, account setup opens automatically;
+the account-setup shortcut is retained for changing accounts later. No
+machine-wide certificate trust is added. Only bundled program files are updated;
+saved accounts and server settings are preserved. Windows can still require
+UAC. Existing installations need this updater-capable package installed once.
 No update is installed mid-game. This does not renew tickets in an already
 running session; restart UT4 to renew a ticket after a long session.
 
