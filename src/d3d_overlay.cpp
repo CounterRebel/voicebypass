@@ -173,7 +173,7 @@ void RefreshLocalTeam(void* playerState) {
 }
 
 void RefreshRememberedLocalTeam() {
-	if (void* playerState = g_localTeamState.state_to_retry()) RefreshLocalTeam(playerState);
+	if (void* playerState = g_localTeamState.current_state()) RefreshLocalTeam(playerState);
 }
 
 void __fastcall NotifyTeamChangedDetour(void* playerState) {

@@ -27,10 +27,14 @@ int main() {
 		"retained candidate is promoted on retry");
 	check(state.state_to_retry() == nullptr,
 		"promoted local player state is not retried after discovery");
+	check(state.current_state() == &firstPlayerState,
+		"current local player state remains available for refresh polling");
 	check(state.observe(&replacementPlayerState, &localPlayer),
 		"replacement local player state is accepted");
 	check(state.state_to_retry() == nullptr,
 		"replacement local player state is accepted without becoming a retry candidate");
+	check(state.current_state() == &replacementPlayerState,
+		"current state follows a local PlayerState replacement");
 	check(!state.observe(&firstPlayerState, &remotePlayer),
 		"state owned by another player is rejected");
 	check(state.state_to_retry() == nullptr,

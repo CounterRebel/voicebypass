@@ -35,6 +35,14 @@ public:
 		}
 	}
 
+	void* current_state() const {
+		std::lock_guard<std::mutex> guard(lock_);
+		if (localState_) return localState_;
+		if (!localPlayer_) return nullptr;
+		auto candidate = candidates_.find(localPlayer_);
+		return candidate == candidates_.end() ? nullptr : candidate->second;
+	}
+
 	void* state_to_retry() const {
 		std::lock_guard<std::mutex> guard(lock_);
 		if (localState_ || !localPlayer_) return nullptr;
