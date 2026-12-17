@@ -500,11 +500,7 @@ bool create_client_shortcuts(const std::wstring& root, std::wstring& error) {
 	for (const auto& desktop : desktops) {
 		for (const wchar_t* name : {L"UT4 Voice Host.lnk", L"Unreal Tournament 4 with Voice.lnk",
 			L"UT4 Voice Client.lnk", L"UT4 Voice Account Setup.lnk", L"UT4 Voice Client Uninstaller.lnk"}) {
-			if (!delete_file_if_present(desktop + L"\\" + name)) {
-				for (const auto& changed_desktop : desktops) notify_desktop_changed(changed_desktop);
-				error = L"Windows could not remove an old Voice Client desktop shortcut.";
-				return false;
-			}
+			delete_file_if_present(desktop + L"\\" + name);
 		}
 	}
 	const std::wstring& desktop = desktops.front();
