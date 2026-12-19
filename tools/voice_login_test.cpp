@@ -26,6 +26,7 @@ std::vector<std::string> calls;
 std::string fail_at;
 std::string enrollment_response;
 std::string expected_ticket;
+std::string expected_login_body = "grant_type=password&username=test-user&password=test-password";
 int exchange_count = 0;
 
 void check(bool value, const char* text) {
@@ -51,7 +52,7 @@ namespace ticket_service {
 bool test_https_post(const std::wstring&, INTERNET_PORT, const std::wstring& path,
 	const std::string&, const std::string&, const std::string& body, std::string& response, std::string& error) {
 	if (path == L"/account/api/oauth/token") {
-		check(body.find("grant_type=password") != std::string::npos, "refresh uses the normal password login");
+		check(body == expected_login_body, "refresh uses the currently saved account credentials");
 		if (!record("login", error)) return false;
 		response = "{\"access_token\":\"test-access-token\"}";
 		return true;
@@ -99,6 +100,37 @@ int main() {
 		bytes == std::vector<std::uint8_t>(32, 0x22), "renewal stores the matching transport key");
 	check(voice_relay::TicketStore::load(bytes, error, game_exchange_code_path()) &&
 		std::string(bytes.begin(), bytes.end()) == "game-code", "game login caches its separate exchange code");
+
+	HANDLE running_game = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	reset();
+	error.clear();
+	check(running_game != nullptr && wait_and_renew_ticket(running_game, 1, L"test.invalid", "Basic test", error) ==
+		RenewalWaitResult::renewed, "running game triggers ticket renewal after the configured interval");
+	check(calls == std::vector<std::string>{"login", "enrollment-code", "enroll"},
+		"background renewal refreshes relay credentials without minting another game login code");
+	reset();
+	check(SetEvent(running_game) != FALSE && wait_and_renew_ticket(running_game, 1, L"test.invalid", "Basic test", error) ==
+		RenewalWaitResult::process_exited && calls.empty(), "game exit stops renewal without another login request");
+	if (running_game) CloseHandle(running_game);
+
+	check(save_login_credentials("other-user", "other-password", error), "changing accounts saves the new credentials");
+	expected_login_body = "grant_type=password&username=other-user&password=other-password";
+	reset();
+	check(refresh_login(L"test.invalid", "Basic test", error), "refresh succeeds after changing accounts");
+	std::string game_code;
+	check(load_game_exchange_code(game_exchange_code_path(), game_code, error) && game_code == "game-code",
+		"fresh game login is read after changing accounts");
+	check(game_launch_command(L"C:\\UT4 Path\\UE4.exe", game_code) ==
+		L"\"C:\\UT4 Path\\UE4.exe\" UnrealTournament -epicapp=UnrealTournamentDev -epicenv=Prod -EpicPortal -skiplastid -AUTH_LOGIN=unused -AUTH_PASSWORD=game-code -AUTH_TYPE=exchangecode",
+		"game launch uses the fresh code and disables remembered-account fallback");
+	check(!load_game_exchange_code(game_exchange_code_path() + ".missing", game_code, error) && game_code.empty(),
+		"a missing game login cannot reuse a previous code");
+	check(!load_game_exchange_code("", game_code, error) && game_code.empty(),
+		"an empty game login path cannot load the voice ticket");
+	const std::vector<std::uint8_t> invalid_code{'b', 'a', 'd', ' ', 'c', 'o', 'd', 'e'};
+	check(voice_relay::TicketStore::save(invalid_code, error, game_exchange_code_path()), "invalid login fixture is saved");
+	check(!load_game_exchange_code(game_exchange_code_path(), game_code, error) && game_code.empty(),
+		"an invalid game login cannot be passed to UT4");
 
 	for (const std::string failure : {"login", "enrollment-code", "enroll", "game-code"}) {
 		reset(failure);

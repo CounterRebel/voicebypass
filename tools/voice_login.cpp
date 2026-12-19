@@ -80,6 +80,16 @@ unsigned short env_port_or(const char* name, unsigned short fallback) {
 	return static_cast<unsigned short>(value);
 }
 
+DWORD env_minutes_or(const char* name, DWORD fallback_minutes) {
+	std::string text = env_or(name, std::string());
+	if (text.empty()) return fallback_minutes;
+	char* end = nullptr;
+	unsigned long value = std::strtoul(text.c_str(), &end, 10);
+	if (end == text.c_str() || *end != '\0' || value == 0 || value > MAXDWORD / 60000ul)
+		return fallback_minutes;
+	return static_cast<DWORD>(value);
+}
+
 bool read_console_line(bool echo, std::wstring& value, std::string& error) {
 	HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
 	DWORD original_mode = 0;
@@ -271,6 +281,30 @@ bool save_game_exchange_code(const std::string& code, std::string& error) {
 	return saved;
 }
 
+bool load_game_exchange_code(const std::string& path, std::string& code, std::string& error) {
+	wipe(code);
+	if (path.empty()) {
+		error = "could not resolve the game exchange-code path";
+		return false;
+	}
+	std::vector<std::uint8_t> bytes;
+	if (!voice_relay::TicketStore::load(bytes, error, path)) return false;
+	code.assign(bytes.begin(), bytes.end());
+	if (!bytes.empty()) SecureZeroMemory(bytes.data(), bytes.size());
+	if (!valid_exchange_code(code)) {
+		wipe(code);
+		error = "saved game login is invalid";
+		return false;
+	}
+	return true;
+}
+
+std::wstring game_launch_command(const std::wstring& game_path, const std::string& code) {
+	return L"\"" + game_path +
+		L"\" UnrealTournament -epicapp=UnrealTournamentDev -epicenv=Prod -EpicPortal -skiplastid" +
+		L" -AUTH_LOGIN=unused -AUTH_PASSWORD=" + widen(code) + L" -AUTH_TYPE=exchangecode";
+}
+
 bool apply_voice_ini_patch(std::string& error) {
 	wchar_t local_app_data[MAX_PATH]{};
 	DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", local_app_data, ARRAYSIZE(local_app_data));
@@ -316,6 +350,48 @@ bool apply_voice_ini_patch(std::string& error) {
 
 bool refresh_login(const std::wstring& master_host, const std::string& basic_auth, std::string& error);
 bool renew_voice_ticket(const std::wstring& master_host, const std::string& access_token, std::string& error);
+bool password_login(const std::wstring& master_host, const std::string& basic_auth, const std::string& username,
+	const std::string& password, std::string& access_token, std::string& error);
+
+// Re-authenticates with the saved credentials and mints a fresh relay ticket
+// (same as refresh_login, minus the game exchange code, which only matters
+// for the one-time login UT4 already consumed at launch). Used to keep the
+// cached ticket from expiring during a single UT4 session that outlasts the
+// ticket TTL -- see the renewal loop in launch_game.
+bool renew_ticket_only(const std::wstring& master_host, const std::string& basic_auth, std::string& error) {
+	std::string username;
+	std::string password;
+	if (!load_secret(username, username_path(), error) || !load_secret(password, password_path(), error)) {
+		wipe(username);
+		wipe(password);
+		return false;
+	}
+	std::string access_token;
+	bool logged_in = password_login(master_host, basic_auth, username, password, access_token, error);
+	wipe(username);
+	wipe(password);
+	if (!logged_in) {
+		wipe(access_token);
+		return false;
+	}
+	bool renewed = renew_voice_ticket(master_host, access_token, error);
+	wipe(access_token);
+	return renewed;
+}
+
+enum class RenewalWaitResult { process_exited, renewed, renewal_failed, wait_failed };
+
+RenewalWaitResult wait_and_renew_ticket(HANDLE process, DWORD interval_ms, const std::wstring& master_host,
+	const std::string& basic_auth, std::string& error) {
+	DWORD wait = WaitForSingleObject(process, interval_ms);
+	if (wait == WAIT_OBJECT_0) return RenewalWaitResult::process_exited;
+	if (wait != WAIT_TIMEOUT) {
+		error = "waiting for UT4 failed (error " + std::to_string(GetLastError()) + ")";
+		return RenewalWaitResult::wait_failed;
+	}
+	return renew_ticket_only(master_host, basic_auth, error) ?
+		RenewalWaitResult::renewed : RenewalWaitResult::renewal_failed;
+}
 
 int launch_game(const std::wstring& game_path) {
 	if (GetFileAttributesW(game_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
@@ -352,31 +428,16 @@ int launch_game(const std::wstring& game_path) {
 	}
 
 	const std::string code_path = game_exchange_code_path();
-	if (code_path.empty()) {
-		std::fprintf(stderr, "voice_login: could not resolve the game exchange-code path\n");
-		return 1;
-	}
-	const bool code_file_exists = GetFileAttributesA(code_path.c_str()) != INVALID_FILE_ATTRIBUTES;
-	std::vector<std::uint8_t> code_bytes;
+	std::string code;
 	error.clear();
-	if (code_file_exists && !voice_relay::TicketStore::load(code_bytes, error, code_path)) {
-		std::fprintf(stderr, "voice_login: could not read the saved game login: %s\n", error.c_str());
-		return 1;
-	}
-	std::string code(code_bytes.begin(), code_bytes.end());
-	if (!code_bytes.empty()) SecureZeroMemory(code_bytes.data(), code_bytes.size());
-	if (code_file_exists && !valid_exchange_code(code)) {
-		wipe(code);
-		std::fprintf(stderr, "voice_login: saved game login is invalid; run UT4 Voice Account Setup again\n");
+	if (!load_game_exchange_code(code_path, code, error)) {
+		std::wstring message = L"UT4 was not launched because the fresh game login could not be read:\n\n" +
+			widen(error) + L"\n\nTry launching the Voice Client again.";
+		MessageBoxW(nullptr, message.c_str(), L"UT4 Voice Client - Login Required", MB_OK | MB_ICONERROR);
 		return 1;
 	}
 
-	std::wstring command_line = L"\"" + game_path +
-		L"\" UnrealTournament -epicapp=UnrealTournamentDev -epicenv=Prod -EpicPortal";
-	if (!code.empty()) {
-		command_line += L" -AUTH_LOGIN=unused -AUTH_PASSWORD=" + widen(code) +
-			L" -AUTH_TYPE=exchangecode";
-	}
+	std::wstring command_line = game_launch_command(game_path, code);
 	std::vector<wchar_t> mutable_command(command_line.begin(), command_line.end());
 	mutable_command.push_back(L'\0');
 	std::wstring working_directory = game_path;
@@ -393,13 +454,38 @@ int launch_game(const std::wstring& game_path) {
 		return 1;
 	}
 	CloseHandle(process.hThread);
-	CloseHandle(process.hProcess);
-	if (!code.empty() && !voice_relay::TicketStore::clear(code_path)) {
+	if (!voice_relay::TicketStore::clear(code_path)) {
 		wipe(code);
 		std::fprintf(stderr, "voice_login: UT4 started, but the used one-time login code could not be removed\n");
+		CloseHandle(process.hProcess);
 		return 1;
 	}
 	wipe(code);
+
+	// Keep the cached relay ticket fresh for the whole UT4 session. The
+	// ticket TTL is on the order of a few hours; a session that runs longer
+	// than that without the relay connection ever dropping is fine (an
+	// already-authenticated connection isn't re-checked), but if it *does*
+	// drop after the ticket has expired, reconnecting would fail until this
+	// renews it. Re-authenticate well inside the TTL for as long as UT4
+	// keeps running so reconnect always has a fresh cached ticket available.
+	const DWORD renewal_interval_ms = env_minutes_or("VIVOX_TICKET_RENEWAL_MINUTES", 120) * 60u * 1000u;
+	for (;;) {
+		std::string renewal_error;
+		RenewalWaitResult result = wait_and_renew_ticket(process.hProcess, renewal_interval_ms,
+			master_host, basic_auth, renewal_error);
+		if (result == RenewalWaitResult::process_exited) break;
+		if (result == RenewalWaitResult::wait_failed) {
+			std::fprintf(stderr, "voice_login: %s\n", renewal_error.c_str());
+			break;
+		}
+		if (result == RenewalWaitResult::renewal_failed) {
+			std::fprintf(stderr, "voice_login: background ticket renewal failed: %s\n", renewal_error.c_str());
+			// Keep waiting on the game process; the next interval retries
+			// with whatever ticket is currently cached.
+		}
+	}
+	CloseHandle(process.hProcess);
 	return 0;
 }
 

@@ -265,24 +265,20 @@ The first implementation is an isolated ABI surface test:
 - STUB_REAL_AUDIO (default OFF; requires STUB_SESSION_ADD_SUCCESS) wires a
   real capture/encode/relay/decode/render path (stub_sdk::AudioBridge, in
   audio_bridge.h) into issue()'s production request handling, instead of
-  only being reachable through the test-only vx_stub_relay_* exports. On a
-  real (non-synthetic) subtype-8 session-add success, a dedicated worker
-  thread is started (non-blocking from the caller's perspective, to avoid
-  the previously-discovered hang this project hit from synchronous work on
-  the request-issuing thread): it opens WasapiCapture/WasapiRender and an
-  Opus encoder, connects to a relay server, and joins the current match room.
-  Explicit UTDMGameMode matches use the free-for-all (yellow) route, allowing
-  players in that room to hear one another regardless of team state. Team
-  modes retain team-scoped routing; PTT and player mute still apply.
-  The relay server uses 127.0.0.1:52020 by default; VIVOX_RELAY_HOST and
-  VIVOX_RELAY_PORT override the host and port. A separate relay_server.exe (from
-  relay/) must already be listening before UT4 is launched for a genuine
-  two-process test.
-  The bridge is stopped on
-  subtype 2 (connector shutdown) and as a vx_uninitialize() safety net.
-  Setup failures (no device, no relay, no join) leave the bridge silently
-  inactive -- this side channel has no way to fail the SDK response itself.
-  PTT/mute gating is implemented: subtype 61 (connector_mute_local_mic)'s
+  only being reachable through the test-only vx_stub_relay_* exports. A
+  dedicated worker starts on vx_initialize3 and maintains one relay connection
+  independently of audio devices. A successful subtype-8 session-add enables
+  match audio: the worker joins the match room and opens WasapiCapture,
+  WasapiRender and an Opus encoder. Match departure, connector shutdown or
+  logout disables audio without stopping the relay; vx_uninitialize stops the
+  worker. Whether SDK initialization spans the entire real game session still
+  needs live verification. Explicit UTDMGameMode matches use the free-for-all
+  (yellow) route. Team modes retain team-scoped routing; PTT and player mute
+  still apply. The relay server uses 127.0.0.1:52020 by default;
+  VIVOX_RELAY_HOST and VIVOX_RELAY_PORT override the host and port. Setup
+  failures are traced when VIVOX_STUB_TRACE=1; device failures do not close a
+  healthy relay connection. See relay\README.txt for ticket and compatibility
+  limitations. PTT/mute gating is implemented: subtype 61 (connector_mute_local_mic)'s
   request +0x38 (a 32-bit normalized bool) is read directly in issue() and
   forwarded to AudioBridge::set_muted(), which gates whether captured audio
   is encoded/sent (capture still drains so WASAPI/the accumulator never

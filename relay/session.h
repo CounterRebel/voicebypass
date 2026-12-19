@@ -32,9 +32,14 @@ public:
 	bool connect(const std::string& host, std::uint16_t port, std::string& error) {
 		return client_.connect(host, port, error);
 	}
+	bool connect(const std::string& host, std::uint16_t port, const secure::Key& key, std::string& error) {
+		return client_.connect(host, port, key, error);
+	}
 	Client::State connection_state() const { return client_.state(); }
 	const std::string& channel() const { return channel_; }
 	bool command_pending() const { return pending_ != 0; }
+	bool ticket_pending() const { return ticket_pending_; }
+	bool heartbeat_pending() const { return heartbeat_pending_; }
 
 	bool join(std::string_view channel, std::string& error) {
 		if (pending_) { error = "membership command already pending"; return false; }
@@ -48,15 +53,21 @@ public:
 		return true;
 	}
 
-	// Presents a cached relay/ticket.h ticket (relay/ticket_store.h) for per-account
-	// authentication. Only meaningful against a relay built with ticket
-	// authentication enabled; a relay without it replies unknown_command, which
-	// is harmless and ignored like any other diagnostic reply. Not gated by
-	// pending_: unlike membership, authentication has no exclusive in-flight
-	// state and may be sent immediately after connecting, before any join.
+	// The reply is exposed as an event; unknown_command indicates a legacy
+	// server without per-account authentication, not an authenticated account.
 	bool send_ticket(const std::vector<std::uint8_t>& ticket, std::string& error) {
+		if (ticket_pending_) { error = "ticket authentication already pending"; return false; }
 		if (ticket.empty()) { error = "ticket must not be empty"; return false; }
-		return client_.enqueue(Frame{protocol::auth_ticket, ticket}, error);
+		if (!client_.enqueue(Frame{protocol::auth_ticket, ticket}, error)) return false;
+		ticket_pending_ = true;
+		return true;
+	}
+
+	bool send_heartbeat(std::string& error) {
+		if (heartbeat_pending_) { error = "heartbeat already pending"; return false; }
+		if (!client_.enqueue(Frame{protocol::heartbeat, {}}, error)) return false;
+		heartbeat_pending_ = true;
+		return true;
 	}
 
 	bool leave(std::string& error) {
@@ -118,11 +129,13 @@ public:
 			} else if (result.command == protocol::audio) {
 				if (result.status == protocol::Status::ok) return invalid(error, "unexpected audio success reply");
 				if (result.status == protocol::Status::not_joined) channel_.clear();
-			} else if (result.command == protocol::set_color || result.command == protocol::set_name ||
-				result.command == protocol::auth_ticket) {
-				// Name/color updates and ticket authentication are fire-and-forget from
-				// the caller's perspective here; accept replies from both new relays
-				// and older rolling-deployment versions.
+			} else if (result.command == protocol::heartbeat) {
+				if (!heartbeat_pending_) return invalid(error, "unexpected heartbeat reply");
+				heartbeat_pending_ = false;
+			} else if (result.command == protocol::auth_ticket) {
+				ticket_pending_ = false;
+			} else if (result.command == protocol::set_color || result.command == protocol::set_name) {
+				// Name and color replies remain diagnostic events.
 			} else return invalid(error, "unexpected reply command");
 		} else if (frame.type == protocol::audio_delivery) {
 			if (frame.payload.size() <= protocol::sender_id_size || frame.payload.size() > Routing::max_payload_length)
@@ -150,12 +163,14 @@ private:
 		close();
 		return EventResult::error;
 	}
-	void reset() { channel_.clear(); pending_channel_.clear(); pending_ = 0; }
+	void reset() { channel_.clear(); pending_channel_.clear(); pending_ = 0; ticket_pending_ = false; heartbeat_pending_ = false; }
 
 	Client client_;
 	std::string channel_;
 	std::string pending_channel_;
 	std::uint8_t pending_ = 0;
+	bool ticket_pending_ = false;
+	bool heartbeat_pending_ = false;
 };
 
 } // namespace voice_relay

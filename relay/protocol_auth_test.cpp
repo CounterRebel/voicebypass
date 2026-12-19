@@ -64,6 +64,8 @@ int main() {
 		"join is rejected before a valid ticket is presented");
 	check(reply_is(gated.process(client, Frame{p::audio, {1}}), client, p::audio, p::Status::unauthenticated),
 		"audio is rejected before a valid ticket is presented");
+	check(reply_is(gated.process(client, Frame{p::heartbeat, {}}), client, p::heartbeat, p::Status::unauthenticated),
+		"heartbeat is rejected before account authentication");
 
 	Frame expired = make_auth_ticket_frame(key, 999);
 	check(reply_is(gated.process(client, expired), client, p::auth_ticket, p::Status::invalid_payload),
@@ -78,6 +80,9 @@ int main() {
 	Frame valid = make_auth_ticket_frame(key, 2000);
 	check(reply_is(gated.process(client, valid), client, p::auth_ticket, p::Status::ok),
 		"a valid, unexpired ticket is accepted");
+	check(reply_is(gated.process(client, Frame{p::heartbeat, {}}), client, p::heartbeat, p::Status::ok) &&
+		reply_is(gated.process(client, Frame{p::heartbeat, {1}}), client, p::heartbeat, p::Status::invalid_payload),
+		"authenticated heartbeats require an empty payload");
 	check(reply_is(gated.process(client, Frame{p::join, {'r', 'e', 'd'}}), client, p::join, p::Status::ok),
 		"join succeeds once authenticated");
 	Frame audioFrame{p::audio, {1}};
@@ -87,10 +92,25 @@ int main() {
 	check(delivered.status == p::Status::ok && delivered.deliveries.size() == 1 &&
 		delivered.deliveries[0].recipient == 99, "authenticated client can route audio normally");
 
+	auto left = gated.process(client, Frame{p::leave, {}});
+	check(left.status == p::Status::ok && gated.account_id(client) &&
+		*gated.account_id(client) == test_account(1), "leaving a room retains the authenticated account");
+	check(reply_is(gated.process(client, audioFrame), client, p::audio, p::Status::not_joined),
+		"an authenticated player outside a match cannot send audio");
+	check(gated.process(99, audioFrame).deliveries.empty(),
+		"an authenticated player outside a match does not receive room audio");
+	check(reply_is(gated.process(client, Frame{p::join, {'b', 'l', 'u', 'e'}}), client, p::join, p::Status::ok),
+		"an authenticated player can join a new room without another ticket");
+
 	auto disconnected = gated.disconnect(client);
 	check(disconnected.status == p::Status::ok, "disconnect succeeds for an authenticated client");
 	check(reply_is(gated.process(client, Frame{p::join, {'r', 'e', 'd'}}), client, p::join, p::Status::unauthenticated),
 		"disconnect clears authentication; the same client id must re-authenticate");
+	check(gated.account_id(99) && *gated.account_id(99) == test_account(1),
+		"disconnecting one session does not log out another session for the same account");
+	gated.process(99, Frame{p::leave, {}});
+	gated.disconnect(99);
+	check(gated.account_id(99) == nullptr, "disconnect outside a room clears authentication");
 
 	BanList bans{test_account(1)};
 	p::Processor moderated(key, fixed_clock, bans);

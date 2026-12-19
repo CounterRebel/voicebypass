@@ -137,8 +137,19 @@ saves a fresh voice ticket and transport credential, then mints a separate
 fresh game exchange code. Enrollment must finish before the game code is
 created, since only one exchange code can be active. It passes the game code
 through the documented "-AUTH_LOGIN=unused -AUTH_PASSWORD=<code>
--AUTH_TYPE=exchangecode" flow and deletes it after UT4 starts. A renewal failure
-is shown explicitly; an optional game-only launch never reuses a stale code.
+-AUTH_TYPE=exchangecode" flow and deletes it after UT4 starts. It also supplies
+"-skiplastid" to prevent UT4's remembered-account fallback after a failed
+initial login. A missing or invalid fresh game code stops the launch with an
+error; an optional game-only launch never reuses a stale code.
+
+The "UT4 Friends" desktop shortcut opens a separate window without starting
+UT4. It uses the saved account to fetch accepted friends and incoming/outgoing
+requests from the default master server and resolve their display names. Online
+status is not provided. Refresh creates a temporary login session and attempts
+to close it afterward; the server's own session limits still apply. Errors
+are shown rather than displayed as an empty list. This feature does not yet
+support the VIVOX_MASTER_HOST override, modify the in-game overlay, or change
+the master server. Live-server and in-game behavior require separate testing.
 
 Client release publishing
 -------------------------
@@ -173,12 +184,16 @@ after an update, account setup opens automatically. The account-setup desktop
 shortcut is retained for setup or changing accounts later. Every
 Voice Client launch must also complete a fresh UT4 master-server login and
 voice-ticket renewal; if the master server cannot be reached or rejects the
-saved account, UT4 is not launched. No machine-wide certificate trust is
-added. Only bundled program files are updated; saved accounts and server
-settings are preserved. Windows can still require UAC. Existing installations
-need this updater-capable package installed once. No update is installed
-mid-game. This does not renew tickets in an already running session; restart
-UT4 to renew a ticket after a long session.
+saved account, UT4 is not launched. While that launched UT4 process remains
+running, voice_login.exe stays resident and renews the cached voice ticket and
+transport credential every VIVOX_TICKET_RENEWAL_MINUTES (default 120 minutes,
+inside the default 6-hour ticket TTL). This keeps reconnect credentials valid
+during long sessions; it does not install client updates mid-game or replace
+the identity of an already-connected relay session. No machine-wide
+certificate trust is added. Only bundled program files are updated; saved
+accounts and server settings are preserved. Windows can still require UAC.
+Existing installations need this updater-capable package installed once. No
+update is installed mid-game.
 
 Regression tests (offline, temporary files only):
 

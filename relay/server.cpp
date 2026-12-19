@@ -1,4 +1,5 @@
 // Authenticated and encrypted relay server.
+#define FD_SETSIZE 512
 #include "server.h"
 #include <cerrno>
 #include <cstdlib>

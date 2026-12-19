@@ -15,14 +15,21 @@ type, and authentication-tag bytes used by secure transport envelopes. It
 accepts fragmented or adjacent frames and remains failed after an invalid
 length, so the caller must close that connection.
 
-protocol.h handles five provisional frame types: 1 joins using the channel
+protocol.h handles provisional frame types: 1 joins using the channel
 bytes, 2 leaves with an empty payload, 3 sends 1-1192 opaque audio bytes, 4
-publishes the client's current team color, and 5 publishes the client's
-current display name. Join,
-leave and errors receive type 0x80 with two payload bytes: the original command
-and status (0 success, 1 invalid client, 2 invalid channel, 3 capacity, 4 not
-joined, 5 invalid payload, 6 unknown command). Valid audio and team-color
-updates have no reply. Audio produces one type-0x81 delivery per eligible
+publishes the client's current team color, 5 publishes the client's display
+name, 6 authenticates an account ticket, and 7 sends an empty heartbeat.
+Join, leave, ticket authentication, heartbeat and errors receive type 0x80
+with two payload bytes: the original command and status (0 success, 1 invalid
+client, 2 invalid channel, 3 capacity, 4 not joined, 5 invalid payload,
+6 unknown command, 7 unauthenticated). Leaving a room clears match
+membership, name and team state, but retains account authentication until the
+connection closes. An unjoined client cannot send audio. The game-side audio
+bridge uses persistent_session.h to keep one authenticated relay connection
+while the Vivox SDK is initialized and joins or leaves rooms independently.
+It does not provide a presence lookup. Legacy servers require reauthentication
+after leaving a room. Valid audio and team-color updates have no reply. Audio
+produces one type-0x81 delivery per eligible
 member, containing an 8-byte big-endian sender ID followed by the unchanged
 audio bytes. Versioned VBV1 audio also carries the sender's current team color.
 Yellow is free-for-all and reaches every member of the match room. Red/blue
@@ -50,14 +57,17 @@ writes timestamped lines such as `[2026-12-13 14:30:25.417] relay: player connec
 id=12 account=<32-hex-ID> name=PlayerTwo` and
 `[2026-12-13 14:35:10.902] relay: player disconnected id=12` to stdout (and
 therefore to the installer's `C:\\ProgramData\\UT4VoiceRelay\\relay.log`).
-It permits at most FD_SETSIZE - 1 connections (63 with the default Windows
-setting), including idle or unjoined clients, and limits each pending output
-queue to 32768 bytes. Invalid frames and slow clients are disconnected.
+The standalone server sets FD_SETSIZE to 512 and permits at most 511
+connections, including idle or unjoined clients; other builds use their own
+FD_SETSIZE (normally 64). Each pending output queue is limited to 32768 bytes.
+Invalid frames and slow clients are disconnected.
 Before processing application frames, the server requires mutual challenge
 authentication with a 256-bit pre-shared key from VIVOX_RELAY_KEY. Traffic is
 then protected with direction-specific AES-256-GCM keys, monotonically
-increasing sequence numbers, tamper detection, and replay rejection. There is
-still no idle timeout. Restrict the port with the host firewall. Server calls
+increasing sequence numbers, tamper detection, and replay rejection. A client
+that sends a valid heartbeat opts in to a 90-second heartbeat timeout; legacy
+clients that do not send one have no idle timeout. Invalid heartbeats do not
+extend the deadline. Restrict the port with the host firewall. Server calls
 must be serialized.
 
 ticket.h defines a per-account authentication ticket that is independent of
@@ -111,10 +121,9 @@ one membership command may be pending at a time. A failed channel change
 preserves the previous channel. Audio sending is blocked during membership
 changes; successful audio sends have no acknowledgement. send_ticket presents
 a relay/ticket.h-encoded ticket (see ticket_store.h for the local cache that
-usually supplies it); it is fire-and-forget like set_color/set_name, is not
-gated by a pending membership command, and works unchanged whether or not the
-connected relay has ticket authentication enabled -- a relay without it just
-replies unknown_command, which is ignored like any other diagnostic reply.
+usually supplies it); one ticket acknowledgement can be pending at a time.
+A legacy relay can reply unknown_command, which does not establish account
+authentication. Heartbeats also allow only one pending acknowledgement.
 next_event returns reply events (including asynchronous audio errors and
 auth_ticket replies), audio events with a server-assigned sender ID and
 opaque bytes, or sender_departed events. A reply's status may be the new
@@ -144,10 +153,28 @@ CryptUnprotectData failed) rather than ever returning tampered or
 foreign-user bytes. This header only protects a ticket at rest between runs;
 it has no opinion on how a ticket was obtained -- that is the separate
 ticket-issuing service's job. Link Crypt32.lib when using this header.
-stub_sdk/audio_bridge.h loads a cached ticket and calls send_ticket right
-after reaching the connected state and before join, best-effort: a missing
-or unloadable cache simply means nothing is sent, and the connection attempt
-is not affected either way.
+stub_sdk/audio_bridge.h requires a cached ticket before starting the persistent
+session, and retries loading it if missing. During reconnect it reloads cached
+tickets for the original account; a changed account requires restarting the
+game. Reloading does not itself renew a ticket, so reconnect can fail after
+expiry unless another enrollment has saved a fresh ticket. A successful
+account-ticket acknowledgement is required before reporting authenticated
+presence.
+
+tools/voice_login.exe's `--launch-game-ready` path (launched by
+Start-UT4Voice.ps1 for every UT4 start) is the thing that saves a fresh
+ticket enrollment: it stays resident for the entire UT4 session instead of
+exiting right after CreateProcessW, and re-authenticates with the saved
+credentials to enroll a brand-new ticket+relay key every
+VIVOX_TICKET_RENEWAL_MINUTES (default 120, well inside the ticket service's
+default 6-hour TTL) for as long as the UT4 process it launched keeps
+running, then exits once UT4 exits. This means a single continuous UT4
+session keeps a fresh cached ticket available even after its original relay
+authentication ticket has expired. It does not re-authenticate an
+already-connected PersistentSession (see persistent_session.h's
+update_ticket, which only reloads/swaps the ticket while reconnecting in
+State::backoff); it keeps reconnect credentials fresh so a disconnect and
+reconnect at any point during a long session has a valid ticket.
 
 Build from the workspace root in an x64 MSVC developer command prompt:
 

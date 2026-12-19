@@ -499,15 +499,19 @@ bool create_client_shortcuts(const std::wstring& root, std::wstring& error) {
 	}
 	for (const auto& desktop : desktops) {
 		for (const wchar_t* name : {L"UT4 Voice Host.lnk", L"Unreal Tournament 4 with Voice.lnk",
-			L"UT4 Voice Client.lnk", L"UT4 Voice Account Setup.lnk", L"UT4 Voice Client Uninstaller.lnk"}) {
+			L"UT4 Voice Client.lnk", L"UT4 Voice Account Setup.lnk", L"UT4 Friends.lnk", L"UT4 Voice Friends.lnk", L"UT4 Voice Client Uninstaller.lnk"}) {
 			delete_file_if_present(desktop + L"\\" + name);
 		}
 	}
 	const std::wstring& desktop = desktops.front();
+	const std::wstring powershell = known_folder(FOLDERID_System, nullptr) + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
 	const bool created = create_shortcut(desktop + L"\\UT4 Voice Account Setup.lnk", g_login_path, L"",
 		L"Change the UT4 account used for automatic voice chat authentication", g_login_path) &&
 		create_shortcut(desktop + L"\\UT4 Voice Client.lnk", g_login_path,
 			L"--launch-game \"" + g_game_path + L"\"", L"Start UT4 with voice chat", g_game_path, SW_HIDE) &&
+		create_shortcut(desktop + L"\\UT4 Friends.lnk", powershell,
+			L"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + g_install_dir + L"\\Start-UT4Voice.ps1\" -ShowFriends",
+			L"Show master server friends", g_login_path, SW_HIDE) &&
 		create_shortcut(desktop + L"\\UT4 Voice Client Uninstaller.lnk", uninstaller, L"",
 			L"Remove UT4 Voice Client", uninstaller);
 	for (const auto& changed_desktop : desktops) notify_desktop_changed(changed_desktop);
@@ -693,7 +697,7 @@ bool revert_client_installation(const std::wstring& root, std::wstring& error) {
 	RemoveDirectoryW(relay_directory.c_str());
 	const std::vector<std::wstring> desktops = desktop_directories();
 	for (const auto& desktop : desktops) {
-		for (const wchar_t* name : {L"UT4 Voice Account Setup.lnk", L"UT4 Voice Client.lnk",
+		for (const wchar_t* name : {L"UT4 Voice Account Setup.lnk", L"UT4 Voice Client.lnk", L"UT4 Friends.lnk", L"UT4 Voice Friends.lnk",
 			L"UT4 Voice Client Uninstaller.lnk", L"UT4 Voice Host.lnk", L"Unreal Tournament 4 with Voice.lnk"}) {
 			if (!delete_file_if_present(desktop + L"\\" + name)) cleaned = false;
 		}

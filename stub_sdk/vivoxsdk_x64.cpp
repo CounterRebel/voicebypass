@@ -182,10 +182,9 @@ std::string g_relay_error;
 void* g_relay_pending_request = nullptr;
 
 #if STUB_REAL_AUDIO
-// Production (non-test-only) audio path: started on a real session-add
-// success and stopped on connector-shutdown/vx_uninitialize. Distinct from
-// g_relay above, which only the test-only vx_stub_relay_* exports drive.
+// Production relay connection and match audio share one worker.
 stub_sdk::AudioBridge g_audio_bridge;
+Win32Lock g_audio_lifecycle_lock;
 
 // Publishes local-mic speaking/energy state into a named shared-memory
 // mapping so the separate version.dll proxy DLL (which owns the D3D11
@@ -1601,33 +1600,15 @@ int issue(void* request, int* count) {
 		}
 	}
 #if STUB_REAL_AUDIO
-	// Start the real audio path on the same condition that already gates a
-	// real session-add success; stop it unconditionally on connector-
-	// shutdown (subtype 2 always succeeds -- see that branch's own comment
-	// above) so a bridge never outlives its connector. start()/stop() never
-	// block issue() for more than a bounded, small amount of time (see
-	// audio_bridge.h) and cannot surface as a failure of this response: a
-	// missing relay_server.exe or audio device leaves the bridge inactive,
-	// not this request.
 	if (STUB_SESSION_ADD_SUCCESS && subtype == 8 && status == 0) {
 		ensureLogTailThreadStarted();
-		// UT4 sends one initial muted=true sync even when its UI is configured
-		// for open mic, then sends no unmute transition. Ignore only that first
-		// stale startup mute; subsequent user mute requests must still work.
+		// UT4 sends one stale initial mute sync in open-mic mode.
 		g_ignore_initial_open_mic_sync = forceOpenMicEnabled();
 		if (g_ignore_initial_open_mic_sync) g_audio_bridge.set_muted(false);
-		// resolveRelayHost() lets a real deployment point every player at the
-		// same shared relay_server.exe (e.g. a VPS or one player's port-
-		// forwarded machine) via VIVOX_RELAY_HOST; without this, every
-		// instance silently defaulted to AudioBridge's own 127.0.0.1 default
-		// and two different machines could never reach each other.
-		stubTracef("audio-bridge: starting match-room tracking host=%s port=%u openMic=%d", resolveRelayHost().c_str(), static_cast<unsigned>(resolveRelayPort()), forceOpenMicEnabled() ? 1 : 0);
-		g_audio_bridge.start_tracking(resolveRelayHost(), resolveRelayPort());
+		g_audio_bridge.set_audio_enabled(true);
 	} else if (subtype == 2 || (STUB_LOGIN_SUCCESS && subtype == 4 && status == 0)) {
-		// Logout ends the current account's sessions, so it must also stop the
-		// side-channel bridge instead of leaving capture attached to the old room.
 		clearParticipantEventTarget();
-		g_audio_bridge.stop();
+		g_audio_bridge.set_audio_enabled(false);
 	} else if (subtype == 61) {
 		// connector_mute_local_mic (push-to-talk). Confirmed by direct
 		// disassembly of the plugin's own SetLocalMicMuted-equivalent
@@ -1698,12 +1679,8 @@ void vx_destroy_message(void* message) { destroyMessage(message); }
 int vx_uninitialize() {
 	if (g_callback_depth != 0) return -1;
 #if STUB_REAL_AUDIO
-	// Safety net for a process exit or re-initialize that never reaches a
-	// clean subtype-2 connector-shutdown response (e.g. a crash elsewhere or
-	// a test harness calling this directly): stop() is idempotent and safe
-	// to call even if the bridge was never started. Called before taking
-	// g_lock since stop() joins a thread and must not do so while holding a
-	// lock any other code path might need.
+	std::unique_lock<Win32Lock> audio_guard(g_audio_lifecycle_lock);
+	// Do not hold the callback lock while waiting for the worker to stop.
 	clearParticipantEventTarget();
 	g_audio_bridge.stop();
 #endif
@@ -1711,6 +1688,9 @@ int vx_uninitialize() {
 	if (!g_initialized || g_stopping) return 0x3F4;
 	g_stopping = true;
 	g_initialized = false;
+#if STUB_REAL_AUDIO
+	audio_guard.unlock();
+#endif
 	g_callbacks_drained.wait(guard, [] { return g_callbacks_in_flight == 0; });
 	g_context = nullptr;
 	g_notify = nullptr;
@@ -1763,7 +1743,10 @@ int vx_initialize3(const void* config, std::size_t size) {
 			values[0], values[1], values[2], values[3], values[4]);
 		return 0x3F0;
 	}
-	std::lock_guard<Win32Lock> guard(g_lock);
+#if STUB_REAL_AUDIO
+	std::lock_guard<Win32Lock> audio_guard(g_audio_lifecycle_lock);
+#endif
+	std::unique_lock<Win32Lock> guard(g_lock);
 	if (g_initialized || g_stopping) {
 		stubTracef("vx_initialize3: rejected (already initialized/stopping) -> -1");
 		return -1;
@@ -1780,6 +1763,10 @@ int vx_initialize3(const void* config, std::size_t size) {
 	g_initialized = true;
 	stubTracef("vx_initialize3: success context=%p notify=%p generation=%llu", g_context, notify,
 		static_cast<unsigned long long>(g_generation));
+	guard.unlock();
+#if STUB_REAL_AUDIO
+	g_audio_bridge.start_tracking(resolveRelayHost(), resolveRelayPort());
+#endif
 	return 0;
 }
 

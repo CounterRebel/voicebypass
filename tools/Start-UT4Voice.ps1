@@ -1,6 +1,7 @@
 param(
 	[string]$GamePath,
-	[int]$WaitForProcess = 0
+	[int]$WaitForProcess = 0,
+	[switch]$ShowFriends
 )
 
 $ErrorActionPreference = 'Stop'
@@ -198,4 +199,144 @@ function Start-VoiceClient {
 	}
 }
 
-if ($MyInvocation.InvocationName -ne '.') { Start-VoiceClient }
+function Invoke-FriendsRequest([string]$Method, [string]$Path, [string]$Authorization, [string]$Body) {
+	Add-Type -AssemblyName System.Net.Http
+	$handler = New-Object Net.Http.HttpClientHandler
+	$handler.AllowAutoRedirect = $false
+	$client = New-Object Net.Http.HttpClient($handler)
+	$client.Timeout = [TimeSpan]::FromSeconds(15)
+	$request = $null; $response = $null
+	try {
+		$uri = 'https://master-ut4.timiimit.com' + $Path
+		$request = New-Object Net.Http.HttpRequestMessage([Net.Http.HttpMethod]::new($Method), $uri)
+		if (-not $request.Headers.TryAddWithoutValidation('Authorization', $Authorization)) { throw 'Could not set authentication header.' }
+		if ($Method -eq 'POST') { $request.Content = New-Object Net.Http.StringContent($Body, [Text.Encoding]::UTF8, 'application/x-www-form-urlencoded') }
+		try { $response = $client.SendAsync($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult() }
+		catch { throw 'Could not connect to the master server.' }
+		if (-not $response.IsSuccessStatusCode) { throw "Master server returned HTTP $([int]$response.StatusCode)." }
+		if ($Method -eq 'DELETE') { return '' }
+		if ($response.Content.Headers.ContentLength -gt 1MB) { throw 'Master server response is too large.' }
+		$stream = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+		$memory = New-Object IO.MemoryStream
+		$cancel = New-Object Threading.CancellationTokenSource
+		$cancel.CancelAfter(15000)
+		try {
+			$buffer = New-Object byte[] 8192
+			while (($count = $stream.ReadAsync($buffer, 0, $buffer.Length, $cancel.Token).GetAwaiter().GetResult()) -gt 0) {
+				if ($memory.Length + $count -gt 1MB) { throw 'Master server response is too large.' }
+				$memory.Write($buffer, 0, $count)
+			}
+			return [Text.UTF8Encoding]::new($false, $true).GetString($memory.ToArray())
+		} finally { $cancel.Dispose(); $memory.Dispose(); $stream.Dispose() }
+	} finally {
+		if ($response) { $response.Dispose() }
+		if ($request) { $request.Dispose() }
+		$client.Dispose(); $handler.Dispose()
+	}
+}
+
+function Read-FriendsCredential([string]$Path) {
+	Add-Type -AssemblyName System.Security
+	if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw 'No saved account found. Run UT4 Voice Account Setup first.' }
+	$size = (Get-Item -LiteralPath $Path).Length
+	if ($size -le 0 -or $size -gt 65536) { throw 'Saved account data is invalid. Run UT4 Voice Account Setup again.' }
+	$encrypted = [IO.File]::ReadAllBytes($Path)
+	if ($encrypted.Length -eq 0 -or $encrypted.Length -gt 65536) { throw 'Saved account data is invalid. Run UT4 Voice Account Setup again.' }
+	$plain = [Security.Cryptography.ProtectedData]::Unprotect($encrypted, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+	try { return [Text.UTF8Encoding]::new($false, $true).GetString($plain) }
+	finally { [Array]::Clear($plain, 0, $plain.Length) }
+}
+
+function Get-SavedFriendsCredential([string]$Name) {
+	$local = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+	if (-not $local) { throw 'Could not locate the saved voice account.' }
+	return Read-FriendsCredential (Join-Path (Join-Path $local 'UT4VoiceClient') ($Name + '.bin'))
+}
+
+function Get-VoiceFriends([string]$Username, [string]$Password) {
+	$basic = 'Basic MzRhMDJjZjhmNDQxNGUyOWIxNTkyMTg3NmRhMzZmOWE6ZGFhZmJjY2M3Mzc3NDUwMzlkZmZlNTNkOTRmYzc2Y2Y='
+	$body = 'grant_type=password&username=' + [uri]::EscapeDataString($Username) + '&password=' + [uri]::EscapeDataString($Password)
+	$token = $null
+	try {
+		$login = Invoke-FriendsRequest 'POST' '/account/api/oauth/token' $basic $body | ConvertFrom-Json
+		$token = [string]$login.access_token
+		$account = [string]$login.account_id
+		if ($token -notmatch '^[A-Za-z0-9._~-]{1,2048}$' -or $account -notmatch '^[0-9a-fA-F]{32}$') { throw 'Master server returned an invalid login response.' }
+		$auth = 'Bearer ' + $token
+		$json = Invoke-FriendsRequest 'GET' ('/friends/api/public/friends/' + $account + '?includePending=true') $auth ''
+		if (-not $json.TrimStart().StartsWith('[')) { throw 'Master server returned an invalid friends response.' }
+		$parsedFriends = ConvertFrom-Json -InputObject $json
+		$friends = @($parsedFriends)
+		if ($friends.Count -gt 1000) { throw 'Master server returned too many friends.' }
+		$ids = @{}; $records = @()
+		foreach ($friend in $friends) {
+			$id = [string]$friend.accountId
+			$status = [string]$friend.status
+			$direction = [string]$friend.direction
+			if ($id -notmatch '^[0-9a-fA-F]{32}$' -or $status -cnotin @('ACCEPTED','PENDING') -or $direction -cnotin @('INBOUND','OUTBOUND') -or $ids.ContainsKey($id)) { throw 'Master server returned an invalid friend record.' }
+			$ids[$id] = $true
+			$records += [pscustomobject]@{ Id = $id; Status = $status; Direction = $direction }
+		}
+		$names = @{}
+		for ($offset = 0; $offset -lt $records.Count; $offset += 50) {
+			$end = [Math]::Min($offset + 49, $records.Count - 1)
+			$query = ($records[$offset..$end] | ForEach-Object { 'accountId=' + $_.Id }) -join '&'
+			$json = Invoke-FriendsRequest 'GET' ('/account/api/public/account?' + $query) $auth ''
+			if (-not $json.TrimStart().StartsWith('[')) { throw 'Master server returned an invalid account response.' }
+			$parsedAccounts = ConvertFrom-Json -InputObject $json
+			foreach ($entry in @($parsedAccounts)) {
+				$id = [string]$entry.id; $name = [string]$entry.displayName
+				if (-not $ids.ContainsKey($id) -or $names.ContainsKey($id) -or [string]::IsNullOrWhiteSpace($name) -or $name.Length -gt 256) { throw 'Master server returned an invalid account record.' }
+				$names[$id] = $name
+			}
+		}
+		$result = foreach ($record in $records) {
+			if (-not $names.ContainsKey($record.Id)) { throw 'Master server did not return every friend display name.' }
+			$state = if ($record.Status -ceq 'ACCEPTED') { 'Friend' } elseif ($record.Direction -ceq 'INBOUND') { 'Incoming request' } else { 'Outgoing request' }
+			[pscustomobject]@{ Name = $names[$record.Id]; Status = $state }
+		}
+		return [pscustomobject]@{ Friends = @($result | Sort-Object Name); Warning = '' }
+	} finally {
+		if ($token -and $token -match '^[A-Za-z0-9._~-]{1,2048}$') {
+			try { $null = Invoke-FriendsRequest 'DELETE' ('/account/api/oauth/sessions/kill/' + [uri]::EscapeDataString($token)) ('Bearer ' + $token) '' }
+			catch { throw 'Could not close the temporary master server session; it will expire on the server.' }
+		}
+	}
+}
+
+function Show-VoiceFriends {
+	Add-Type -AssemblyName System.Windows.Forms
+	Add-Type -AssemblyName System.Drawing
+	$form = New-Object Windows.Forms.Form
+	$form.Text = 'UT4 Friends'; $form.ClientSize = New-Object Drawing.Size(520, 400)
+	$form.StartPosition = 'CenterScreen'; $form.MinimumSize = New-Object Drawing.Size(400, 300)
+	$list = New-Object Windows.Forms.ListView
+	$list.View = 'Details'; $list.FullRowSelect = $true; $list.Dock = 'Fill'
+	$null = $list.Columns.Add('Name', 300); $null = $list.Columns.Add('Relationship', 170)
+	$bottom = New-Object Windows.Forms.Panel; $bottom.Dock = 'Bottom'; $bottom.Height = 65
+	$refresh = New-Object Windows.Forms.Button; $refresh.Text = 'Refresh'; $refresh.SetBounds(10, 7, 100, 28)
+	$label = New-Object Windows.Forms.Label; $label.SetBounds(10, 41, 490, 20); $label.Text = 'Online status is not available.'
+	$bottom.Controls.Add($refresh); $bottom.Controls.Add($label); $form.Controls.Add($list); $form.Controls.Add($bottom)
+	$load = {
+		$refresh.Enabled = $false; $list.Items.Clear(); $label.Text = 'Loading friends...'; $form.Refresh()
+		$username = $null; $password = $null
+		try {
+			$username = Get-SavedFriendsCredential 'username'; $password = Get-SavedFriendsCredential 'password'
+			$data = Get-VoiceFriends $username $password
+			foreach ($friend in $data.Friends) {
+				$item = New-Object Windows.Forms.ListViewItem($friend.Name)
+				$null = $item.SubItems.Add($friend.Status); $null = $list.Items.Add($item)
+			}
+			$label.Text = "$($data.Friends.Count) entries. Online status is not available."
+		} catch {
+			$label.Text = 'Could not load friends.'
+			$null = [Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, 'UT4 Friends', 'OK', 'Error')
+		} finally { $username = $null; $password = $null; $refresh.Enabled = $true }
+	}
+	$refresh.Add_Click($load); $form.Add_Shown($load)
+	try { $null = $form.ShowDialog() } finally { $form.Dispose() }
+}
+
+if ($MyInvocation.InvocationName -ne '.') {
+	if ($ShowFriends) { Show-VoiceFriends } else { Start-VoiceClient }
+}

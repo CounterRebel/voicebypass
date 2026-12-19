@@ -17,7 +17,7 @@
 #include "..\audio\wasapi_stream.h"
 #include "..\audio\capture.h"
 #include "..\audio\receiver.h"
-#include "..\relay\session.h"
+#include "..\relay\persistent_session.h"
 #include "..\relay\ticket_store.h"
 
 #include <algorithm>
@@ -71,6 +71,7 @@ public:
 		if (channel.empty() || host.empty() || port == 0) return;
 		channel_ = channel;
 		tracking_room_ = false;
+		audio_enabled_.store(true);
 		host_ = host;
 		port_ = port;
 		running_.store(true);
@@ -86,6 +87,7 @@ public:
 		}
 		channel_.clear();
 		tracking_room_ = true;
+		audio_enabled_.store(false);
 		host_ = host;
 		port_ = port;
 		running_.store(true);
@@ -106,6 +108,8 @@ public:
 	// succeeded and the pump loop is running; false before that point, after
 	// a setup failure, or after stop().
 	bool active() const { return started_.load() && running_.load(); }
+	bool relay_connected() const { return relay_connected_.load() && running_.load(); }
+	void set_audio_enabled(bool enabled) { audio_enabled_.store(enabled); }
 
 	// Push-to-talk / mute gate: when true, captured audio is still drained
 	// from WASAPI (so the capture buffer never backs up) but is not encoded
@@ -178,25 +182,19 @@ private:
 
 	void run() {
 		std::string error;
-		voice_audio::WasapiCapture capture;
-		voice_audio::WasapiRender render;
-		voice_audio::Encoder encoder;
-		voice_audio::CaptureAccumulator accumulator;
-		voice_audio::Receiver receiver;
-		voice_relay::Session session;
-
+		voice_relay::PersistentSession relay;
+		voice_relay::Session& session = relay.session();
+		std::vector<voice_relay::SessionEvent> events;
 		HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-		if (FAILED(comResult) && comResult != S_FALSE) { fail("CoInitializeEx failed"); return; }
-		bool comInitialized = true;
+		const bool comInitialized = SUCCEEDED(comResult);
 		struct ComGuard {
-			bool* owned;
-			~ComGuard() { if (*owned) CoUninitialize(); }
-		} comGuard{&comInitialized};
-
-		if (!capture.initialize(error) || !capture.start(error)) { fail("capture: " + error); return; }
-		if (!render.initialize(error) || !render.start(error)) { fail("render: " + error); return; }
-		if (!encoder.initialize(error)) { fail("encoder: " + error); return; }
-		HANDLE handles[2] = { capture.eventHandle(), render.eventHandle() };
+			bool owned;
+			~ComGuard() { if (owned) CoUninitialize(); }
+		} comGuard{comInitialized};
+		if (!comInitialized && log_hook) log_hook("audio-bridge: COM initialization failed; relay remains available");
+		std::uint64_t nextTicketAttempt = 0;
+		std::uint64_t nextTicketReload = 0;
+		std::uint64_t nextAudioAttempt = 0;
 		// Diagnostic-only counters for the pump loop below: this path was
 		// previously completely unobserved (no logging at all), so a bridge
 		// that joins successfully but never actually moves audio (silent
@@ -207,7 +205,6 @@ private:
 		std::uint64_t samplesCaptured = 0;
 		std::uint64_t packetsSent = 0;
 		bool loggedFirstPacket = false;
-		bool loggedTicketSend = false;
 		bool speaking = false;
 		unsigned int quietCaptureEvents = 0;
 		constexpr double speakingThreshold = 0.015;
@@ -222,126 +219,53 @@ private:
 		std::uint64_t eventsHandled = 0;
 		bool loggedFirstEvent = false;
 		bool loggedFirstRenderFrame = false;
-		// A relay connection drop used to kill this thread for the rest of
-		// the match (observed live, 2026-12-08: the pump loop's tick()/
-		// next_event() break points below were silent, so the bridge died
-		// with zero trace output and never recovered even once the relay
-		// was reachable again). The outer loop here retries connect+join
-		// with capped backoff for as long as running_ stays true, so a
-		// transient relay hiccup costs a few seconds of silence instead of
-		// voice being gone until the player leaves/rejoins the channel.
-		unsigned int reconnectAttempts = 0;
-		bool everStarted = false;
-		bool waitingForRoom = false;
 		for (;;) {
 			if (!running_.load()) break;
-			if (tracking_room_) {
-				channel_ = room_hook();
-				if (channel_.empty()) {
-					if (!waitingForRoom && log_hook) log_hook("audio-bridge: waiting for match endpoint");
-					waitingForRoom = true;
-					Sleep(100);
+			const auto now = GetTickCount64();
+			if (relay.state() == voice_relay::PersistentSession::State::disconnected) {
+				if (now < nextTicketAttempt) { Sleep(50); continue; }
+				std::vector<std::uint8_t> ticket;
+				if (!voice_relay::TicketStore::load(ticket, error) || !relay.start(host_, port_, ticket, now, error)) {
+					if (log_hook) log_hook(("relay: ticket setup failed: " + error).c_str());
+					nextTicketAttempt = now + 5000;
 					continue;
 				}
-				waitingForRoom = false;
+				SecureZeroMemory(ticket.data(), ticket.size());
 			}
-			std::string connectError;
-			bool connected = session.connect(host_, port_, connectError);
-			// connect() only starts a nonblocking connect; pump tick() until
-			// the handshake finishes or fails outright. The client passes
-			// through two transient states before connected -- connecting
-			// (TCP handshake) and authenticating (the encrypted relay-key
-			// handshake) -- so the loop must keep polling through both, not
-			// just the first one.
-			if (connected) {
-				for (int i = 0; i < 200 && running_.load() &&
-					session.connection_state() != voice_relay::Client::State::connected &&
-					session.connection_state() != voice_relay::Client::State::disconnected; ++i) {
-					if (!session.tick(10, connectError)) { connected = false; break; }
-				}
-				if (connected && session.connection_state() != voice_relay::Client::State::connected) {
-					connected = false;
-					connectError = "connect: did not reach connected state";
-				}
-			}
-			if (connected) {
-				// A cached per-account ticket (relay/ticket_store.h) is optional:
-				// a relay built without ticket authentication ignores it (see
-				// protocol.h's auth_required_ gate), and a missing/expired local
-				// cache simply means nothing is sent here -- this never blocks
-				// or fails the connection attempt.
+			if (relay.state() == voice_relay::PersistentSession::State::backoff && now >= nextTicketReload) {
 				std::vector<std::uint8_t> ticket;
-				std::string ticketError;
-				if (voice_relay::TicketStore::load(ticket, ticketError) &&
-					!session.send_ticket(ticket, connectError)) {
-					if (log_hook) log_hook(("audio-bridge: ticket send failed: " + connectError).c_str());
-					connectError.clear();
-				} else if (log_hook && !loggedTicketSend && !ticket.empty()) {
-					log_hook("audio-bridge: presented cached per-account relay ticket");
-					loggedTicketSend = true;
+				if (!voice_relay::TicketStore::load(ticket, error) || !relay.update_ticket(ticket, error)) {
+					if (log_hook) log_hook(("relay: ticket reload failed: " + error).c_str());
 				}
+				if (!ticket.empty()) SecureZeroMemory(ticket.data(), ticket.size());
+				nextTicketReload = now + 5000;
 			}
-			if (connected && !session.join(channel_, connectError)) connected = false;
-			if (connected) {
-				for (int i = 0; i < 200 && running_.load() && session.command_pending(); ++i) {
-					if (!session.tick(10, connectError)) { connected = false; break; }
-					// tick() only moves bytes; next_event() is what actually
-					// applies the join reply to channel()/pending_ (see
-					// session.h). Draining here is required, not optional --
-					// without it command_pending() never clears and this
-					// loop always times out.
-					voice_relay::SessionEvent event;
-					voice_relay::Session::EventResult result;
-					while ((result = session.next_event(event, connectError)) == voice_relay::Session::EventResult::event) {}
-					if (result == voice_relay::Session::EventResult::error) { connected = false; break; }
-				}
-				if (connected && session.channel() != channel_) {
-					connected = false;
-					connectError = "join: relay did not confirm channel membership";
-				}
-			}
-			if (!connected) {
-				if (!running_.load()) break;
-				// A timeout above (connect taking too long, or the join
-				// reply never arriving) leaves the underlying Client stuck
-				// mid-handshake (state connecting/authenticating) instead
-				// of disconnected, because tick() itself kept returning
-				// true the whole time -- only an explicit tick()/next_event()
-				// failure calls Client::close() on its own. Without this,
-				// the next loop iteration's session.connect() call
-				// immediately and permanently fails with "client is already
-				// active" (Client::connect()'s own re-entrancy guard),
-				// since nothing ever resets the client back to disconnected
-				// -- exactly what a live run on 2026-12-09 showed: the very
-				// first reconnect attempt timed out, and every attempt after
-				// that failed with "client is already active" forever,
-				// never recovering. close() is idempotent (safe even if the
-				// client already closed itself on a hard socket failure), so
-				// calling it unconditionally here is always correct.
-				session.close();
-				// The very first connect/join attempt failing is a setup
-				// failure (bad host/port, relay never reachable at all) and
-				// keeps its original terminal behavior; only a drop *after*
-				// at least one successful session is retried, since an
-				// unreachable relay retried forever would otherwise spin
-				// this thread indefinitely on a misconfiguration.
-				if (!everStarted) { fail("connect/join: " + connectError); return; }
-				++reconnectAttempts;
-				if (log_hook) {
-					std::string msg = "audio-bridge: reconnect attempt #" + std::to_string(reconnectAttempts) +
-						" failed: " + connectError;
-					log_hook(msg.c_str());
-				}
-				unsigned int backoffMs = 250u * reconnectAttempts;
-				if (backoffMs > 5000u) backoffMs = 5000u;
-				for (unsigned int waited = 0; waited < backoffMs && running_.load(); waited += 50) Sleep(50);
+			const std::string desired = audio_enabled_.load() ? (tracking_room_ ? room_hook() : channel_) : std::string();
+			if (!relay.set_room(desired, error)) {
+				if (log_hook) log_hook(("relay: invalid match room: " + error).c_str());
+				Sleep(100);
 				continue;
 			}
-			if (tracking_room_ && room_hook() != channel_) {
-				session.close();
+			if (!relay.tick(now, 20, events, error) && log_hook) log_hook(("relay: " + error).c_str());
+			for (const auto& event : events) {
+				if (event.kind == voice_relay::SessionEvent::Kind::reply && event.command == voice_relay::protocol::auth_ticket && log_hook)
+					log_hook("relay: server does not support account authentication; presence unavailable");
+			}
+			relay_connected_.store(relay.account_authenticated());
+			if (!relay.in_desired_room() || !comInitialized || now < nextAudioAttempt) { Sleep(20); continue; }
+			const std::string activeRoom = relay.channel();
+			voice_audio::WasapiCapture capture;
+			voice_audio::WasapiRender render;
+			voice_audio::Encoder encoder;
+			voice_audio::CaptureAccumulator accumulator;
+			voice_audio::Receiver receiver;
+			if (!capture.initialize(error) || !capture.start(error) || !render.initialize(error) ||
+				!render.start(error) || !encoder.initialize(error)) {
+				if (log_hook) log_hook(("audio-bridge: device setup failed: " + error).c_str());
+				nextAudioAttempt = now + 5000;
 				continue;
 			}
-			reconnectAttempts = 0;
+			HANDLE handles[2] = { capture.eventHandle(), render.eventHandle() };
 			std::uint8_t publishedColor = 0xFF;
 			bool colorPublished = false;
 			std::string publishedName;
@@ -375,16 +299,11 @@ private:
 			};
 			publishIdentityIfChanged();
 			started_.store(true);
-			if (log_hook) {
-				std::string ok = (everStarted ? std::string("audio-bridge: RECONNECTED channel=") : std::string("audio-bridge: STARTED channel=")) +
-					channel_ + " host=" + host_ + " port=" + std::to_string(port_);
-				log_hook(ok.c_str());
-			}
-			everStarted = true;
+			if (log_hook) log_hook(("audio-bridge: started channel=" + activeRoom).c_str());
 
 		while (running_.load()) {
-			if (tracking_room_ && room_hook() != channel_) {
-				if (log_hook) log_hook("audio-bridge: match changed, leaving previous room");
+			if (!audio_enabled_.load() || (tracking_room_ && room_hook() != activeRoom)) {
+				if (log_hook) log_hook("audio-bridge: match changed, leaving audio room");
 				break;
 			}
 			publishIdentityIfChanged();
@@ -407,6 +326,7 @@ private:
 			// neither can starve the other. capture.read()/render.write()
 			// are both cheap no-ops when there is nothing to do.
 			WaitForMultipleObjects(2, handles, FALSE, 20);
+			if (!running_.load() || !audio_enabled_.load() || (tracking_room_ && room_hook() != activeRoom)) break;
 			{
 				std::vector<std::int16_t> samples;
 				if (!capture.read(samples, error)) {
@@ -527,13 +447,12 @@ private:
 					log_hook(msg.c_str());
 				}
 			}
-			if (!session.tick(0, error)) {
-				if (log_hook) log_hook(("audio-bridge: session.tick FAILED, pump loop exiting: " + error).c_str());
+			if (!relay.tick(GetTickCount64(), 0, events, error)) {
+				relay_connected_.store(false);
+				if (log_hook) log_hook(("relay: " + error).c_str());
 				break;
 			}
-			voice_relay::SessionEvent event;
-			voice_relay::Session::EventResult result;
-			while ((result = session.next_event(event, error)) == voice_relay::Session::EventResult::event) {
+			for (const auto& event : events) {
 				std::string handleError;
 				++eventsHandled;
 				if (log_hook && !loggedFirstEvent) {
@@ -590,20 +509,17 @@ private:
 					if (log_hook) log_hook(("audio-bridge: receiver.handle dropped event: " + handleError).c_str());
 				}
 			}
-			if (result == voice_relay::Session::EventResult::error) {
-				if (log_hook) log_hook(("audio-bridge: next_event FAILED, pump loop exiting: " + error).c_str());
-				break;
 			}
-		}
-			started_.store(false);
-			session.close();
-			receiver.reset();
-			accumulator.clear();
-			if (!running_.load()) break;
-			if (log_hook) log_hook("audio-bridge: room or connection changed, reconnecting");
-		}
-		if (speaking && activity_hook) activity_hook(false, 0.0);
-		running_.store(false);
+				started_.store(false);
+				if (speaking && activity_hook) activity_hook(false, 0.0);
+				speaking = false;
+				quietCaptureEvents = 0;
+				if (!running_.load()) break;
+			}
+			if (speaking && activity_hook) activity_hook(false, 0.0);
+			relay.stop();
+			relay_connected_.store(false);
+			running_.store(false);
 	}
 
 	std::string channel_;
@@ -612,6 +528,8 @@ private:
 	std::uint16_t port_ = 0;
 	std::atomic<bool> running_{false};
 	std::atomic<bool> started_{false};
+	std::atomic<bool> relay_connected_{false};
+	std::atomic<bool> audio_enabled_{false};
 	std::atomic<bool> muted_{false};
 	mutable std::mutex participant_mutex_;
 	std::vector<std::string> muted_participants_;

@@ -20,7 +20,9 @@ class Server {
 public:
 	static constexpr std::size_t max_connections = FD_SETSIZE - 1;
 	static constexpr std::size_t max_pending_bytes = 32768;
+	static constexpr std::uint64_t heartbeat_timeout_ms = 90000;
 	Server() = default;
+	explicit Server(std::function<std::uint64_t()> monotonic_clock) : monotonic_clock_(std::move(monotonic_clock)) {}
 	Server(const Server&) = delete;
 	Server& operator=(const Server&) = delete;
 	~Server() { close(); }
@@ -103,6 +105,7 @@ public:
 	}
 
 	std::uint16_t port() const { return port_; }
+	std::size_t connection_count() const { return clients_.size(); }
 
 	bool tick(long timeout_ms, std::string& error) {
 		if (listener_ == INVALID_SOCKET || timeout_ms < 0) { error = "server is not started or timeout is negative"; return false; }
@@ -110,16 +113,29 @@ public:
 		FD_ZERO(&reads);
 		FD_ZERO(&writes);
 		FD_SET(listener_, &reads);
+		const std::uint64_t before_select = monotonic_clock_();
 		for (const auto& pair : clients_) {
-			FD_SET(pair.second.socket, &reads);
-			if (pair.second.sent < pair.second.pending.size()) FD_SET(pair.second.socket, &writes);
+			const Client& client = pair.second;
+			FD_SET(client.socket, &reads);
+			if (client.sent < client.pending.size()) FD_SET(client.socket, &writes);
+			if (client.heartbeat_enabled) {
+				const std::uint64_t elapsed = before_select - client.last_heartbeat_ms;
+				const std::uint64_t remaining = elapsed >= heartbeat_timeout_ms ? 0 : heartbeat_timeout_ms - elapsed;
+				if (remaining < static_cast<std::uint64_t>(timeout_ms)) timeout_ms = static_cast<long>(remaining);
+			}
 		}
 		timeval timeout{timeout_ms / 1000, (timeout_ms % 1000) * 1000};
 		int selected = select(0, &reads, &writes, nullptr, &timeout);
 		if (selected == SOCKET_ERROR) { error = "select failed: " + std::to_string(WSAGetLastError()); return false; }
+		const std::uint64_t now = monotonic_clock_();
 		// Process only sockets included in the fd_sets; newly accepted peers wait for the next tick.
 		for (auto& pair : clients_) {
 			Client& client = pair.second;
+			if (client.heartbeat_enabled && now - client.last_heartbeat_ms >= heartbeat_timeout_ms) {
+				std::fprintf(stderr, "relay: heartbeat timed out for client id=%llu\n",
+					static_cast<unsigned long long>(pair.first));
+				client.closing = true;
+			}
 			if (client.closing) continue;
 			if (FD_ISSET(client.socket, &writes)) flush(client);
 			if (!client.closing && FD_ISSET(client.socket, &reads)) receive(pair.first, client);
@@ -158,8 +174,10 @@ private:
 		std::vector<std::uint8_t> pending;
 		std::size_t sent = 0;
 		std::uint64_t dropped_audio_frames = 0;
+		std::uint64_t last_heartbeat_ms = 0;
 		bool closing = false;
 		bool authenticated = false;
+		bool heartbeat_enabled = false;
 		int handshake_step = 0;
 		secure::Nonce client_nonce{};
 		secure::Nonce server_nonce{};
@@ -278,6 +296,10 @@ private:
 			error = "banned account rejected";
 			return false;
 		}
+		if (frame.type == protocol::heartbeat && outcome.status == protocol::Status::ok) {
+			client.heartbeat_enabled = true;
+			client.last_heartbeat_ms = monotonic_clock_();
+		}
 		if (frame.type == protocol::set_name && outcome.status == protocol::Status::ok) {
 			std::string name(frame.payload.begin(), frame.payload.end());
 			for (char& character : name) {
@@ -369,6 +391,7 @@ private:
 	std::map<ClientId, Client> clients_;
 	protocol::Processor processor_;
 	secure::Key psk_{};
+	std::function<std::uint64_t()> monotonic_clock_ = [] { return GetTickCount64(); };
 };
 
 } // namespace voice_relay

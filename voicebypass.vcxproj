@@ -50,15 +50,20 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <None Include="tools\client_update_test.cpp" />
+    <None Include="tools\Test-VoiceFriends.ps1" />
+    <None Include="tools\Test-VoiceFriendsWindow.ps1" />
     <None Include="tools\voice_login_test.cpp" />
     <None Include="dist\UT4VoiceServer-Automatic\Manage-VoiceBans.ps1" />
     <None Include="relay\automatic_auth_test.cpp" />
     <None Include="relay\ban_integration_test.cpp" />
     <None Include="relay\ban_list_test.cpp" />
+    <None      Include="relay\persistent_session_test.cpp" />
+    <None      Include="relay\server_capacity_test.cpp" />
     <ClCompile Include="src\core.cpp" />
     <ClCompile Include="src\d3d_overlay.cpp" />
     <ClCompile Include="src\hooks.cpp" />
     <ClCompile Include="src\proxy.cpp" />
+    <None      Include="stub_sdk\persistent_audio_bridge_test.cpp" />
     <ClCompile Include="third_party\MinHook\src\hook.c" />
     <ClCompile Include="third_party\MinHook\src\buffer.c" />
     <ClCompile Include="third_party\MinHook\src\trampoline.c" />
@@ -164,6 +169,7 @@
     <ClInclude Include="relay\ban_list.h" />
     <ClInclude Include="relay\client.h" />
     <ClInclude Include="relay\framing.h" />
+    <ClInclude Include="relay\persistent_session.h" />
     <ClInclude Include="relay\protocol.h" />
     <ClInclude Include="relay\routing.h" />
     <ClInclude Include="relay\secure_transport.h" />
