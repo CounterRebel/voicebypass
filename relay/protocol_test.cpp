@@ -119,6 +119,21 @@ int main() {
 	check(afterSwitch.status == p::Status::ok && afterSwitch.deliveries.size() == 1 &&
 		afterSwitch.deliveries[0].recipient == 22,
 		"a mid-game color change reroutes voice without changing relay channels");
+	midgame.process(20, Frame{p::set_color, {1}});
+	auto redToSwitchedListener = midgame.process(21, redVoice);
+	auto blueToSwitchedListener = midgame.process(22, blueVoice);
+	check(redToSwitchedListener.deliveries.size() == 1 && redToSwitchedListener.deliveries[0].recipient == 20 &&
+		blueToSwitchedListener.deliveries.empty(),
+		"silent listener returning to red immediately receives only red voice");
+	midgame.process(20, Frame{p::set_color, {2}});
+	redToSwitchedListener = midgame.process(21, redVoice);
+	blueToSwitchedListener = midgame.process(22, blueVoice);
+	check(redToSwitchedListener.deliveries.empty() && blueToSwitchedListener.deliveries.size() == 1 &&
+		blueToSwitchedListener.deliveries[0].recipient == 20,
+		"repeated silent listener switch to blue immediately changes recipients");
+	midgame.process(20, Frame{p::set_color, {p::color_unknown}});
+	check(midgame.process(21, redVoice).deliveries.empty() && midgame.process(22, blueVoice).deliveries.empty(),
+		"unknown listener team blocks both sides during reassignment");
 
 	check(reply_is(processor.process(4, audio), 4, p::audio, p::Status::not_joined), "reject unjoined audio");
 	check(reply_is(processor.process(sender, Frame{p::audio, {}}), sender, p::audio, p::Status::invalid_payload) &&

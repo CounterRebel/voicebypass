@@ -5,12 +5,13 @@ mic-overlay DLL. Close UT4 first. The VPS must use UT4VoiceServer-Automatic.
 No relay key or server address is entered by players; successful HTTPS
 account enrollment saves the transport credential and ticket using DPAPI.
 
-1. Extract the complete UT4VoiceClient-GUI folder.
-2. Double-click UT4VoiceClient-GUI-Installer.exe. Windows automatically shows
-   the normal administrator permission prompt; approve it with administrator
-   credentials. Per-user files, settings, account setup, and DPAPI credentials
-   remain tied to the signed-in desktop user even if another administrator
-   approves the prompt.
+1. Extract the complete installer ZIP to a folder.
+2. Double-click UT4 Community Convergence Installer.exe. Keep the other files
+   together in the same folder; the legacy-named installer is required for
+   compatibility. Windows automatically shows the administrator permission
+   prompt; approve it with administrator credentials. Per-user files, settings,
+   account setup, and DPAPI credentials remain tied to the signed-in desktop
+   user even if another administrator approves the prompt.
 3. Read the disclaimer in the installer and tick the agreement box.
 4. Click Install. The default UT4 installation folder is detected automatically.
    If UT4 is installed elsewhere, choose the folder that directly contains both

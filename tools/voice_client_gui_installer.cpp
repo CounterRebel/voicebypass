@@ -482,6 +482,29 @@ bool create_shortcut(const std::wstring& shortcut_path, const std::wstring& targ
 	return SUCCEEDED(hr);
 }
 
+bool remove_legacy_client_shortcuts(const std::vector<std::wstring>& desktops, std::wstring& error) {
+	bool cleaned = true;
+	for (const auto& desktop : desktops) {
+		const DWORD attributes = GetFileAttributesW(desktop.c_str());
+		if (attributes == INVALID_FILE_ATTRIBUTES) {
+			const DWORD code = GetLastError();
+			if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) continue;
+			if (cleaned) error = L"Could not inspect desktop folder: " + desktop;
+			cleaned = false;
+			continue;
+		}
+		for (const wchar_t* name : {L"UT4 Voice Host.lnk", L"Unreal Tournament 4 with Voice.lnk",
+			L"UT4 Voice Client.lnk", L"UT4 Voice Account Setup.lnk", L"UT4 Friends.lnk", L"UT4 Voice Friends.lnk", L"UT4 Voice Client Uninstaller.lnk"}) {
+			const std::wstring path = desktop + L"\\" + name;
+			if (!delete_file_if_present(path)) {
+				if (cleaned) error = L"Could not remove the old desktop shortcut: " + path;
+				cleaned = false;
+			}
+		}
+	}
+	return cleaned;
+}
+
 bool create_client_shortcuts(const std::wstring& root, std::wstring& error) {
 	g_install_dir = g_user_local_app_data + L"\\UT4VoiceClient";
 	g_login_path = g_install_dir + L"\\voice_login.exe";
@@ -497,13 +520,6 @@ bool create_client_shortcuts(const std::wstring& root, std::wstring& error) {
 		error = L"Windows could not locate the signed-in user's desktop to create Voice Client shortcuts.";
 		return false;
 	}
-	for (const auto& desktop : desktops) {
-		for (const wchar_t* name : {L"UT4 Voice Host.lnk", L"Unreal Tournament 4 with Voice.lnk",
-			L"UT4 Voice Client.lnk", L"UT4 Voice Account Setup.lnk", L"UT4 Friends.lnk", L"UT4 Voice Friends.lnk", L"UT4 Voice Client Uninstaller.lnk",
-			L"UT4 Community Convergence Launcher.lnk", L"UT4 Convergence Account Setup.lnk", L"UT4 Convergence Friends.lnk", L"UT4 Convergence Uninstaller.lnk"}) {
-			delete_file_if_present(desktop + L"\\" + name);
-		}
-	}
 	const std::wstring& desktop = desktops.front();
 	const std::wstring powershell = known_folder(FOLDERID_System, nullptr) + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
 	const bool created = create_shortcut(desktop + L"\\UT4 Convergence Account Setup.lnk", g_login_path, L"",
@@ -515,12 +531,14 @@ bool create_client_shortcuts(const std::wstring& root, std::wstring& error) {
 			L"Show master server friends", g_login_path, SW_HIDE) &&
 		create_shortcut(desktop + L"\\UT4 Convergence Uninstaller.lnk", uninstaller, L"",
 			L"Remove UT4 Community Convergence Launcher", uninstaller);
-	for (const auto& changed_desktop : desktops) notify_desktop_changed(changed_desktop);
 	if (!created) {
-		error = L"Windows could not create one or more Voice Client desktop shortcuts.";
+		for (const auto& changed_desktop : desktops) notify_desktop_changed(changed_desktop);
+		error = L"Windows could not create one or more Convergence desktop shortcuts; old shortcuts were preserved.";
 		return false;
 	}
-	return true;
+	const bool cleaned = remove_legacy_client_shortcuts(desktops, error);
+	for (const auto& changed_desktop : desktops) notify_desktop_changed(changed_desktop);
+	return cleaned;
 }
 
 bool write_voice_ini_patch_script(const std::wstring& path) {
@@ -1182,7 +1200,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
 				show_error(nullptr, error.c_str());
 			} else {
 				std::wstring shortcut_error;
-				if (!create_client_shortcuts(root, shortcut_error)) show_error(nullptr, shortcut_error.c_str());
+				if (!create_client_shortcuts(root, shortcut_error)) {
+					show_error(nullptr, (L"The update was installed, but desktop shortcuts could not be updated. " + shortcut_error).c_str());
+					result = 1;
+				}
 				if (!has_saved_voice_account()) {
 					std::wstring setup_error;
 					if (!run_account_setup_and_wait(setup_error)) {

@@ -18,18 +18,24 @@ length, so the caller must close that connection.
 protocol.h handles provisional frame types: 1 joins using the channel
 bytes, 2 leaves with an empty payload, 3 sends 1-1192 opaque audio bytes, 4
 publishes the client's current team color, 5 publishes the client's display
-name, 6 authenticates an account ticket, and 7 sends an empty heartbeat.
-Join, leave, ticket authentication, heartbeat and errors receive type 0x80
-with two payload bytes: the original command and status (0 success, 1 invalid
+name, 6 authenticates an account ticket, 7 sends an empty heartbeat, and 8
+queries relay presence for 1-75 account IDs (16 bytes each). An authenticated
+presence query receives type 0x83 containing the requested IDs that currently
+have at least one authenticated relay connection; it does not depend on match
+membership. Presence is available only when per-account ticket authentication
+is enabled. This reports relay connectivity, not UT4 process or master-server
+status; the caller must restrict queries to its actual friends. Join, leave,
+ticket authentication, heartbeat and errors receive type 0x80 with two
+payload bytes: the original command and status (0 success, 1 invalid
 client, 2 invalid channel, 3 capacity, 4 not joined, 5 invalid payload,
 6 unknown command, 7 unauthenticated). Leaving a room clears match
 membership, name and team state, but retains account authentication until the
 connection closes. An unjoined client cannot send audio. The game-side audio
 bridge uses persistent_session.h to keep one authenticated relay connection
 while the Vivox SDK is initialized and joins or leaves rooms independently.
-It does not provide a presence lookup. Legacy servers require reauthentication
-after leaving a room. Valid audio and team-color updates have no reply. Audio
-produces one type-0x81 delivery per eligible
+Authenticated account presence is queryable without joining a room. Legacy
+servers require reauthentication after leaving a room. Valid audio and
+team-color updates have no reply. Audio produces one type-0x81 delivery per eligible
 member, containing an 8-byte big-endian sender ID followed by the unchanged
 audio bytes. Versioned VBV1 audio also carries the sender's current team color.
 Yellow is free-for-all and reaches every member of the match room. Red/blue
@@ -83,13 +89,18 @@ verification stays deterministic and testable. protocol::Processor has an
 opt-in constructor overload that takes a ticket-signing key (and optionally an
 injectable clock); when used, every client must send a type-6 auth_ticket
 frame with a valid, unexpired ticket before join/leave/audio/set_color/
-set_name are accepted, otherwise the reply carries the new status 7
-(unauthenticated). The published display name remains diagnostic client
-input, not an identity proof, even when ticket authentication is enabled.
-The default (no-argument) Processor constructor keeps the prior,
+set_name/presence queries are accepted, otherwise the reply carries the new
+status 7 (unauthenticated). The published display name remains diagnostic
+client input, not an identity proof, even when ticket authentication is
+enabled. The default (no-argument) Processor constructor keeps the prior,
 unauthenticated behavior unchanged. Environment-based Server startup now
 uses VIVOX_TICKET_KEY, when set, to enable this enforcement; malformed keys
 fail startup. Explicit-key starts retain legacy behavior for existing tests.
+Presence queries are deliberately unavailable on legacy servers that do not
+verify account tickets. The relay can only report whether an account has a
+currently authenticated relay connection; it does not consult the UT4 master
+server or verify that caller-supplied IDs are friends, so clients must query
+only IDs obtained from their authenticated friend list.
 
 Use dist\UT4VoiceServer-Automatic\Install-VoiceServer.ps1 for deployment.
 It generates two independent keys without prompts, shares the signing key
@@ -174,7 +185,11 @@ authentication ticket has expired. It does not re-authenticate an
 already-connected PersistentSession (see persistent_session.h's
 update_ticket, which only reloads/swaps the ticket while reconnecting in
 State::backoff); it keeps reconnect credentials fresh so a disconnect and
-reconnect at any point during a long session has a valid ticket.
+reconnect at any point during a long session has a valid ticket. The standalone
+UT4 Friends window also uses voice_login.exe --query-presence to show
+Voice Client relay presence and the master's anonymous advertised-match list
+for accepted friends. The match list is positive evidence only; it cannot
+identify friends who are online in a menu without the Voice Client.
 
 Build from the workspace root in an x64 MSVC developer command prompt:
 

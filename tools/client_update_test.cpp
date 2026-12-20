@@ -39,6 +39,34 @@ int wmain(int argc, wchar_t** argv) {
 	if (!GetTempPathW(MAX_PATH, temp) || !GetTempFileNameW(temp, L"vbu", 0, unique) || !DeleteFileW(unique)) return 2;
 	const fs::path scratch(unique);
 	fs::create_directory(scratch);
+	const fs::path desktop = scratch / L"Desktop";
+	const fs::path redirected = scratch / L"RedirectedDesktop";
+	const std::vector<std::wstring> fixture_desktops{desktop.wstring(), redirected.wstring(), (scratch / L"Missing" / L"Desktop").wstring()};
+	for (const auto& dir : {desktop, redirected}) {
+		for (const wchar_t* name : {L"UT4 Voice Host.lnk", L"Unreal Tournament 4 with Voice.lnk",
+			L"UT4 Voice Client.lnk", L"UT4 Voice Account Setup.lnk", L"UT4 Friends.lnk", L"UT4 Voice Friends.lnk", L"UT4 Voice Client Uninstaller.lnk"})
+			write_old(dir / name);
+		write_old(dir / L"UT4 Community Convergence Launcher.lnk");
+		write_old(dir / L"Unrelated.lnk");
+	}
+	check(remove_legacy_client_shortcuts(fixture_desktops, error), "legacy shortcut cleanup succeeds across desktop folders, including missing folders");
+	for (const auto& dir : {desktop, redirected}) {
+		for (const wchar_t* name : {L"UT4 Voice Host.lnk", L"Unreal Tournament 4 with Voice.lnk",
+			L"UT4 Voice Client.lnk", L"UT4 Voice Account Setup.lnk", L"UT4 Friends.lnk", L"UT4 Voice Friends.lnk", L"UT4 Voice Client Uninstaller.lnk"})
+			check(!fs::exists(dir / name), "each legacy desktop shortcut is removed");
+		check(is_old(dir / L"UT4 Community Convergence Launcher.lnk") && is_old(dir / L"Unrelated.lnk"),
+			"new and unrelated shortcuts are preserved");
+	}
+	const fs::path locked_shortcut = desktop / L"UT4 Voice Client.lnk";
+	write_old(locked_shortcut);
+	HANDLE shortcut_lock = CreateFileW(locked_shortcut.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+	check(shortcut_lock != INVALID_HANDLE_VALUE, "lock a disposable old shortcut");
+	error.clear();
+	check(!remove_legacy_client_shortcuts(fixture_desktops, error) && error.find(locked_shortcut.wstring()) != std::wstring::npos,
+		"locked old shortcut is reported with its path");
+	if (shortcut_lock != INVALID_HANDLE_VALUE) CloseHandle(shortcut_lock);
+	error.clear();
+	check(remove_legacy_client_shortcuts(fixture_desktops, error) && !fs::exists(locked_shortcut), "retry removes the unlocked old shortcut");
 	const fs::path root = scratch / L"Game";
 	g_user_local_app_data = (scratch / L"User").wstring();
 	const fs::path client = fs::path(g_user_local_app_data) / L"UT4VoiceClient";

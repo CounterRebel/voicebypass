@@ -9,6 +9,18 @@ int main() {
 		std::printf("%s: %s\n", actual == expected ? "PASS" : "FAIL", label);
 		if (actual != expected) ++failures;
 	};
+	const std::string chunk = "AnnouncerStatus/A_Announcer_YouAreOnRedTeam\n"
+		"LogLoad: LoadMap: host//Game/Maps/DM-Lea?Team=255\n"
+		"AnnouncerStatus/A_Announcer_YouAreOnBlueTeam\n";
+	std::size_t pos = 0;
+	stub_sdk::MatchLogEvent event{};
+	const bool ordered = stub_sdk::next_match_log_event(chunk, pos, event) &&
+		event.kind == stub_sdk::MatchLogEventKind::announcer && event.line.find("RedTeam") != std::string_view::npos &&
+		stub_sdk::next_match_log_event(chunk, pos, event) && event.kind == stub_sdk::MatchLogEventKind::load_map &&
+		stub_sdk::next_match_log_event(chunk, pos, event) && event.kind == stub_sdk::MatchLogEventKind::announcer &&
+		event.line.find("BlueTeam") != std::string_view::npos && !stub_sdk::next_match_log_event(chunk, pos, event);
+	check(ordered ? MatchColor::blue : MatchColor::unknown, MatchColor::blue,
+		"announcer and map events are consumed in chronological order");
 	check(tracker.on_load_map("LogLoad: LoadMap: host//Game/Maps/DM-Lea?Team=0?game=/Script/UnrealTournament.UTTeamDMGameMode"),
 		MatchColor::red, "team deathmatch on DM map uses team, not yellow");
 	check(tracker.on_load_map("LogLoad: LoadMap: /Game/Maps/DM-Lea"),

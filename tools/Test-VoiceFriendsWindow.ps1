@@ -18,7 +18,10 @@ function Get-SavedFriendsCredential([string]$Name) { return 'synthetic' }
 function Get-VoiceFriends([string]$Username, [string]$Password) {
  return [pscustomobject]@{ Friends = @([pscustomobject]@{ Id = '11111111111111111111111111111111'; Name = 'Alice'; Status = 'Friend' }, [pscustomobject]@{ Id = '22222222222222222222222222222222'; Name = 'Bob'; Status = 'Incoming request' }) }
 }
-function Get-VoicePresence([string[]]$AccountIds) { return @{ '11111111111111111111111111111111' = $true } }
+function Get-VoicePresence([string[]]$AccountIds) {
+ if ($script:presenceFailure) { throw 'fixture debug output from voice_login.exe' }
+ return @{ '11111111111111111111111111111111' = $true }
+}
 function Get-VoiceMatchPresence([string[]]$AccountIds) {
  if ($script:friendMatchMissing) { return @{} }
  $openSlots = if ($script:friendMatchFull) { 0 } else { 2 }
@@ -31,6 +34,7 @@ $script:joinedSession = $null
 $script:joinAddress = $null
 $script:friendMatchMissing = $false
 $script:friendMatchFull = $false
+$script:presenceFailure = $false
 $script:observed = $false
 $script:failure = $null
 $script:ticks = 0
@@ -38,7 +42,7 @@ function Test-UT4GameRunning { return $true }
 $timer = New-Object Windows.Forms.Timer
 $timer.Interval = 200
 $timer.Add_Tick({
- $window = @([Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq 'UT4 Convergence Friends' }) | Select-Object -First 1
+ $window = @([Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq 'UT4 Friends' }) | Select-Object -First 1
  if (-not $window) { return }
  try {
   $script:ticks++
@@ -112,6 +116,12 @@ $timer.Add_Tick({
   $script:friendMatchFull = $true
   $join.PerformClick()
   if ($label.Text -cne 'The match with "Alice" is full.') { throw 'A full friend match did not show the full-match note in the window footer.' }
+  $script:friendMatchFull = $false; $script:friendMatchMissing = $true; $script:presenceFailure = $true
+  $refresh.PerformClick()
+  if ($label.Text -cne 'Some presence information is unavailable.' -or $list.Items[0].SubItems[2].Text -cne 'Unknown') { throw 'Presence failure must show a simple notice and unknown presence, without technical details.' }
+  $script:presenceFailure = $false; $script:friendMatchMissing = $false
+  $refresh.PerformClick()
+  if ($label.Text -cne '' -or $list.Items[0].SubItems[2].Text -cne 'Online (In Match)') { throw 'Presence recovery did not clear the notice and restore match presence.' }
   $script:observed = $true
  } catch { $script:failure = $_.Exception.Message }
  finally { if ($script:observed -or $script:failure) { $timer.Stop(); $window.Close() } }
@@ -123,7 +133,7 @@ if (-not $observed) { throw "Friends window test failed: $failure" }
 $script:observed = $false; $script:failure = $null; $script:ticks = 0
 $timer = New-Object Windows.Forms.Timer; $timer.Interval = 200
 $timer.Add_Tick({
- $window = @([Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq 'UT4 Convergence Friends' }) | Select-Object -First 1
+ $window = @([Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq 'UT4 Friends' }) | Select-Object -First 1
  if (-not $window) { return }
  try {
   $script:ticks++

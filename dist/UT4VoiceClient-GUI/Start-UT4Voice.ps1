@@ -553,7 +553,7 @@ public class VoiceFriendsButton : Button {
 '@
 	}
 	$form = New-Object Windows.Forms.Form
-	$form.Text = 'UT4 Convergence Friends'; $form.ClientSize = New-Object Drawing.Size(620, 420)
+	$form.Text = 'UT4 Friends'; $form.ClientSize = New-Object Drawing.Size(620, 420)
 	$form.StartPosition = 'CenterScreen'; $form.MinimumSize = New-Object Drawing.Size(480, 320)
 	if ($Overlay) {
 		$workArea = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
@@ -596,7 +596,7 @@ public class VoiceFriendsButton : Button {
 				return
 			}
 			if (-not $match.AllowJoinInProgress) {
-				$null = [Windows.Forms.MessageBox]::Show($form, 'This match does not allow joining after it has started.', 'UT4 Convergence Friends', 'OK', 'Information')
+				$null = [Windows.Forms.MessageBox]::Show($form, 'This match does not allow joining after it has started.', 'UT4 Friends', 'OK', 'Information')
 				return
 			}
 			$username = Get-SavedFriendsCredential 'username'; $password = Get-SavedFriendsCredential 'password'
@@ -604,7 +604,7 @@ public class VoiceFriendsButton : Button {
 			Send-VoiceJoinCommand $match.Address $match.Port $friend.Id
 		} catch {
 			if ($_.Exception.Message -match 'HTTP 404') { $label.Text = "`"$($friend.Name)`" is not in a match." }
-			else { $null = [Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, 'UT4 Convergence Friends - Join Failed', 'OK', 'Error') }
+			else { $null = [Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, 'UT4 Friends - Join Failed', 'OK', 'Error') }
 		} finally { $username = $null; $password = $null }
 	}
 	$list.Add_SelectedIndexChanged({
@@ -647,12 +647,12 @@ public class VoiceFriendsButton : Button {
 				$item.Tag = [pscustomobject]@{ Friend = $friend; Match = $friendMatch }
 				$null = $item.SubItems.Add($relayStatus); $null = $list.Items.Add($item)
 			}
-			if ($presenceErrors.Count -gt 0) { $label.Text = "Some presence sources are unavailable: $($presenceErrors -join '; ')" }
+			if ($presenceErrors.Count -gt 0) { $label.Text = 'Some presence information is unavailable.' }
 			elseif ($data.Friends.Count -eq 0) { $label.Text = 'No friends found.' }
 			else { $label.Text = '' }
 		} catch {
 			$label.Text = 'Could not load friends.'
-			if ($ShowErrors) { $null = [Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, 'UT4 Convergence Friends', 'OK', 'Error') }
+			if ($ShowErrors) { $null = [Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, 'UT4 Friends', 'OK', 'Error') }
 		} finally { $username = $null; $password = $null; $refresh.Enabled = $true }
 	}
 	$timer = New-Object Windows.Forms.Timer; $timer.Interval = 30000

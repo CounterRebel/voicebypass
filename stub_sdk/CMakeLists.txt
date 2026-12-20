@@ -198,6 +198,8 @@ add_test(NAME vivox_stub_test COMMAND vivox_stub_test $<TARGET_FILE_DIR:vivoxsdk
 add_test(NAME vivox_relay_bridge_test COMMAND vivox_relay_bridge_test $<TARGET_FILE_DIR:vivoxsdk_x64>/vivoxsdk_x64.dll)
 add_test(NAME vivox_secure_transport_test COMMAND vivox_secure_transport_test)
 add_test(NAME vivox_secure_integration_test COMMAND vivox_secure_integration_test)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/secure-integration-data")
+set_tests_properties(vivox_secure_integration_test PROPERTIES ENVIRONMENT "LOCALAPPDATA=${CMAKE_CURRENT_BINARY_DIR}/secure-integration-data;VIVOX_BAN_LIST=")
 add_test(NAME vivox_ticket_test COMMAND vivox_ticket_test)
 add_test(NAME vivox_protocol_auth_test COMMAND vivox_protocol_auth_test)
 add_test(NAME vivox_ticket_store_test COMMAND vivox_ticket_store_test)

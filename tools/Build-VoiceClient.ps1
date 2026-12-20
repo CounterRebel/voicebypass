@@ -24,6 +24,7 @@ foreach ($name in @('voice_login.exe', 'UT4VoiceClient-GUI-Installer.exe')) {
 	Copy-Item -LiteralPath (Join-Path $build $name) -Destination (Join-Path $package $name) -Force
 }
 Copy-Item -LiteralPath (Join-Path $package 'UT4VoiceClient-GUI-Installer.exe') -Destination (Join-Path $package 'UT4VoiceClient-Uninstaller.exe') -Force
+Copy-Item -LiteralPath (Join-Path $package 'UT4VoiceClient-GUI-Installer.exe') -Destination (Join-Path $package 'UT4 Community Convergence Installer.exe') -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Start-UT4Voice.ps1') -Destination $package -Force
 $files = @('voice_login.exe', 'version.dll', 'vivoxsdk_x64.dll', 'UT4VoiceClient-GUI-Installer.exe', 'Start-UT4Voice.ps1')
 $manifest = [ordered]@{ version = $Version.ToString() }

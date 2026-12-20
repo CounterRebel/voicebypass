@@ -249,20 +249,27 @@ std::wstring findUt4LogPath() {
 // PartyLeader= line appears).
 void scanLogChunkForName(const std::string& chunk) {
 	size_t pos = 0;
-	bool roomUpdated = false;
-	while ((pos = chunk.find("LogLoad: LoadMap:", pos)) != std::string::npos) {
-		size_t end = chunk.find_first_of("\r\n", pos);
-		if (end == std::string::npos) end = chunk.size();
-		std::string line = chunk.substr(pos, end - pos);
+	stub_sdk::MatchLogEvent event{};
+	while (stub_sdk::next_match_log_event(chunk, pos, event)) {
+		if (event.kind == stub_sdk::MatchLogEventKind::announcer) {
+			LONG color;
+			if (event.line.find("YouAreOnRedTeam") != std::string_view::npos) color = vb_mic_overlay::color_red;
+			else if (event.line.find("YouAreOnBlueTeam") != std::string_view::npos) color = vb_mic_overlay::color_blue;
+			else continue;
+			std::lock_guard<Win32Lock> guard(g_live_name_lock);
+			g_live_speaker_color = color;
+			continue;
+		}
+		const auto line = event.line;
 		const std::string previousRoom = g_match_room_tracker.room();
 		g_match_room_tracker.on_load_map(line);
-		roomUpdated = true;
 		const bool newRoom = g_match_room_tracker.room() != previousRoom;
 		const bool wasFreeForAll = g_match_color_tracker.free_for_all();
 		const auto matchColor = g_match_color_tracker.on_load_map(line, newRoom);
 		const bool freeForAll = g_match_color_tracker.free_for_all();
 		std::lock_guard<Win32Lock> guard(g_live_name_lock);
 		if (newRoom) g_live_match_room_changed_tick = GetTickCount64();
+		g_live_match_room = g_match_room_tracker.room();
 		g_live_free_for_all = freeForAll;
 		// A genuinely new match/server room may legitimately have no team
 		// assigned yet, so resetting to unknown there is correct. But a later
@@ -281,41 +288,8 @@ void scanLogChunkForName(const std::string& chunk) {
 			else if (matchColor == stub_sdk::MatchColor::blue) color = vb_mic_overlay::color_blue;
 			g_live_speaker_color = color;
 		}
-		pos = end;
 	}
-	if (roomUpdated) {
-		std::lock_guard<Win32Lock> guard(g_live_name_lock);
-		g_live_match_room = g_match_room_tracker.room();
-	}
-	// The ?Team= value above is frequently still 255 (unassigned) at map-load
-	// time and the LoadMap line never repeats once the real side is picked,
-	// which previously left the overlay stuck on the default yellow for the
-	// entire match -- the root cause of "no color at all" on team games.
-	// UT4 does emit one reliable live signal the instant the server actually
-	// assigns a side: it loads an announcer VO line for it, logged here as
-	// e.g. "AnnouncerStatus/A_AnnouncerF_YouAreOnRedTeam". UE4 caches that
-	// sound asset once loaded, so this line fires once per side per client
-	// session -- it reliably catches both the initial assignment and the
-	// first mid-match switch to the other side. A second switch back to a
-	// side already seen this session produces no new log line (a logging
-	// limitation, not something this parser can recover without reading
-	// live game memory), so it is treated as a best-effort update rather
-	// than a guaranteed one.
-	pos = 0;
-	while ((pos = chunk.find("AnnouncerStatus/A_Announcer", pos)) != std::string::npos) {
-		size_t end = chunk.find_first_of("\r\n", pos);
-		if (end == std::string::npos) end = chunk.size();
-		std::string line = chunk.substr(pos, end - pos);
-		LONG color;
-		if (line.find("YouAreOnRedTeam") != std::string::npos) color = vb_mic_overlay::color_red;
-		else if (line.find("YouAreOnBlueTeam") != std::string::npos) color = vb_mic_overlay::color_blue;
-		else { pos = end; continue; }
-		{
-			std::lock_guard<Win32Lock> guard(g_live_name_lock);
-			g_live_speaker_color = color;
-		}
-		pos = end;
-	}
+	// Announcer assets are cached and are not a reliable signal for every swap.
 	pos = 0;
 	while ((pos = chunk.find("PartyLeader=", pos)) != std::string::npos) {
 		pos += 12;

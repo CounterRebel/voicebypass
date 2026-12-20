@@ -143,13 +143,34 @@ initial login. A missing or invalid fresh game code stops the launch with an
 error; an optional game-only launch never reuses a stale code.
 
 The "UT4 Friends" desktop shortcut opens a separate window without starting
-UT4. It uses the saved account to fetch accepted friends and incoming/outgoing
-requests from the default master server and resolve their display names. Online
-status is not provided. Refresh creates a temporary login session and attempts
-to close it afterward; the server's own session limits still apply. Errors
-are shown rather than displayed as an empty list. This feature does not yet
-support the VIVOX_MASTER_HOST override, modify the in-game overlay, or change
-the master server. Live-server and in-game behavior require separate testing.
+UT4. When UT4 is started through the authenticated Voice Client launcher, the
+same normal (not always-on-top) companion window opens and closes when the game
+exits. It stays behind fullscreen UT4 so it does not cover the game; use Alt+Tab
+to view it. It uses the saved account to fetch accepted friends and incoming/outgoing
+requests from the default master server and resolve their display names. For
+accepted friends, it checks authenticated relay connections (including players
+outside matches) and the master server's advertised public/private match player
+IDs. Presence refreshes every 30 seconds; use Refresh to reload the friend roster
+as well. It displays "Online (In Match)" when an advertised match contains the
+friend, otherwise "Online (Voice Client)" for relay presence, and "Offline" only
+when both sources respond without that account. The window loads its gameplay
+background from gamersonlinux.com; that host receives the image request and the
+window shows "Artwork unavailable" if it cannot be loaded. Select a friend in a joinable
+match and double-click, press Enter, or click "Join Friend's Match" to connect
+UT4 to that server without a confirmation prompt; UT4 must be running. If the
+friend has no match, the footer says "<name> is not in a match"; if the match has no open
+public or private slots, it says "The match with <name> is full." The client refreshes that
+friend's match data, registers the join with the master server, then sends the
+game's server-connect command with the friend's account ID for hub match placement.
+The hub controls whether placement succeeds; the friend may have moved or the match
+may have become unavailable. If either source fails and the other does not
+confirm presence, it displays "Unknown"; absence from the match list alone
+cannot identify a player in a menu. Pending requests are not queried for presence.
+Roster refresh creates a temporary login session and attempts to close it
+afterward; the server's own session limits still apply. Errors are shown rather
+than displayed as an empty list. This companion does not modify UT4's native
+friends panel or provide its XMPP roster; that still requires the master-server
+XMPP changes to be deployed and reachable.
 
 Client release publishing
 -------------------------
