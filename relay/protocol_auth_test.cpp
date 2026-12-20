@@ -66,6 +66,9 @@ int main() {
 		"audio is rejected before a valid ticket is presented");
 	check(reply_is(gated.process(client, Frame{p::heartbeat, {}}), client, p::heartbeat, p::Status::unauthenticated),
 		"heartbeat is rejected before account authentication");
+	check(reply_is(gated.process(client, Frame{p::presence_query, std::vector<std::uint8_t>(Ticket::account_id_size)}),
+		client, p::presence_query, p::Status::unauthenticated),
+		"presence lookup is rejected before account authentication");
 
 	Frame expired = make_auth_ticket_frame(key, 999);
 	check(reply_is(gated.process(client, expired), client, p::auth_ticket, p::Status::invalid_payload),
@@ -85,12 +88,34 @@ int main() {
 		"authenticated heartbeats require an empty payload");
 	check(reply_is(gated.process(client, Frame{p::join, {'r', 'e', 'd'}}), client, p::join, p::Status::ok),
 		"join succeeds once authenticated");
+	Frame presenceRequest{p::presence_query, {}};
+	for (const auto& account : {test_account(1), test_account(2), test_account(3)})
+		presenceRequest.payload.insert(presenceRequest.payload.end(), account.begin(), account.end());
 	Frame audioFrame{p::audio, {1}};
 	gated.process(99, valid);
 	gated.process(99, Frame{p::join, {'r', 'e', 'd'}});
 	auto delivered = gated.process(client, audioFrame);
 	check(delivered.status == p::Status::ok && delivered.deliveries.size() == 1 &&
 		delivered.deliveries[0].recipient == 99, "authenticated client can route audio normally");
+	gated.process(100, make_auth_ticket_frame(key, 2000, 2));
+	auto presence = gated.process(client, presenceRequest);
+	const std::vector<std::uint8_t> expectedPresence = [] {
+		std::vector<std::uint8_t> bytes;
+		for (const auto& account : {test_account(1), test_account(2)})
+			bytes.insert(bytes.end(), account.begin(), account.end());
+		return bytes;
+	}();
+	check(presence.status == p::Status::ok && presence.deliveries.size() == 1 &&
+		presence.deliveries[0].recipient == client && presence.deliveries[0].frame.type == p::presence_result &&
+		presence.deliveries[0].frame.payload == expectedPresence,
+		"presence query returns only authenticated accounts from the requested IDs");
+	check(reply_is(gated.process(client, Frame{p::presence_query, {1}}), client, p::presence_query,
+		p::Status::invalid_payload) &&
+		reply_is(gated.process(client, Frame{p::presence_query, std::vector<std::uint8_t>(
+			(p::max_presence_accounts + 1) * Ticket::account_id_size)}), client, p::presence_query,
+			p::Status::invalid_payload), "presence queries reject malformed or oversized account lists");
+	check(reply_is(unauthenticated.process(client, presenceRequest), client, p::presence_query,
+		p::Status::unknown_command), "presence lookup is unavailable on legacy relays without account authentication");
 
 	auto left = gated.process(client, Frame{p::leave, {}});
 	check(left.status == p::Status::ok && gated.account_id(client) &&
@@ -102,6 +127,13 @@ int main() {
 	check(reply_is(gated.process(client, Frame{p::join, {'b', 'l', 'u', 'e'}}), client, p::join, p::Status::ok),
 		"an authenticated player can join a new room without another ticket");
 
+	gated.disconnect(100);
+	const auto disconnectedAccount = test_account(2);
+	auto offlinePresence = gated.process(client, Frame{p::presence_query,
+		std::vector<std::uint8_t>(disconnectedAccount.begin(), disconnectedAccount.end())});
+	check(offlinePresence.status == p::Status::ok && offlinePresence.deliveries.size() == 1 &&
+		offlinePresence.deliveries[0].frame.type == p::presence_result && offlinePresence.deliveries[0].frame.payload.empty(),
+		"disconnected accounts are omitted from later presence results");
 	auto disconnected = gated.disconnect(client);
 	check(disconnected.status == p::Status::ok, "disconnect succeeds for an authenticated client");
 	check(reply_is(gated.process(client, Frame{p::join, {'r', 'e', 'd'}}), client, p::join, p::Status::unauthenticated),

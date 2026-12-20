@@ -13,7 +13,7 @@ if (-not $signer.HasPrivateKey) { throw 'The publisher signing key is not availa
 if ($SignerThumbprint -ne '75124CE39DA8C5ADCA4D2A9A2BB969F418B1B661') {
 	throw 'Publisher rotation requires updating both updater trust pins first.'
 }
-$command = 'call "{0}" >nul && cd /d "{1}" && cl /nologo /EHsc /std:c++17 /O2 /MT voice_login.cpp /Fo:"{2}\voice_login.obj" /Fe:"{2}\voice_login.exe" && rc /nologo /fo "{2}\client_manifest.res" voice_client_gui_installer_manifest.rc && cl /nologo /EHsc /std:c++17 /O2 /MT /DUNICODE /D_UNICODE voice_client_gui_installer.cpp "{2}\client_manifest.res" /Fo:"{2}\client_installer.obj" /Fe:"{2}\UT4VoiceClient-GUI-Installer.exe" /link /SUBSYSTEM:WINDOWS /MANIFEST:NO' -f $vcvars, $PSScriptRoot, $build
+$command = 'call "{0}" >nul && cd /d "{1}" && cl /nologo /EHsc /std:c++17 /O2 /MT voice_login.cpp ws2_32.lib /Fo:"{2}\voice_login.obj" /Fe:"{2}\voice_login.exe" && rc /nologo /fo "{2}\client_manifest.res" voice_client_gui_installer_manifest.rc && cl /nologo /EHsc /std:c++17 /O2 /MT /DUNICODE /D_UNICODE voice_client_gui_installer.cpp "{2}\client_manifest.res" /Fo:"{2}\client_installer.obj" /Fe:"{2}\UT4VoiceClient-GUI-Installer.exe" /link /SUBSYSTEM:WINDOWS /MANIFEST:NO' -f $vcvars, $PSScriptRoot, $build
 & $env:ComSpec /c $command
 if ($LASTEXITCODE -ne 0) { throw 'Client build failed.' }
 $signTool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' | Sort-Object FullName -Descending | Select-Object -First 1

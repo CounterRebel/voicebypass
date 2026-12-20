@@ -1,8 +1,10 @@
-# UT4 Voice Chat Replacement
+# UT4 Community Convergence Launcher
 
-A replacement voice-chat path for Unreal Tournament 4. UT4 still loads the
-normal Vivox plugin interface, but the replacement SDK DLL routes voice through
-our own relay instead of the discontinued Vivox service.
+UT4 Community Convergence Launcher is an unofficial community launcher and
+voice-chat replacement for Unreal Tournament 4. It is not affiliated with or
+endorsed by Epic Games, Unreal Tournament, or Vivox. UT4 still loads the normal
+Vivox plugin interface, but the replacement SDK DLL routes voice through our own
+relay instead of the discontinued Vivox service.
 
 ## Current status
 

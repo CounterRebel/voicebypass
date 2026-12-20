@@ -1,7 +1,8 @@
 param(
 	[string]$GamePath,
 	[int]$WaitForProcess = 0,
-	[switch]$ShowFriends
+	[switch]$ShowFriends,
+	[switch]$Overlay
 )
 
 $ErrorActionPreference = 'Stop'
@@ -50,11 +51,11 @@ function Test-UpdatePackage([string]$Directory) {
 function Show-UpdateRequiredPrompt([string]$Version) {
 	Add-Type -AssemblyName System.Windows.Forms
 	return [Windows.Forms.MessageBox]::Show(
-		"A new version of the UT4 Voice Client is available (v$Version).`n`n" +
-		"To keep voice chat working correctly for everyone and keep all players in sync, you need to update before using the Voice Client.`n`n" +
-		"Click OK to install the update now and continue using the Voice Client.`n`n" +
-		"Click Cancel to skip the update. UT4 will revert to its factory settings and a standard Unreal Tournament 4 desktop shortcut will be created. Factory UT4 also leaves behind dead Epic background processes that keep running in the background and can cause lag and poor performance. You can still play, but without the Voice Client's gameplay and voice chat improvements. If you want to use the Voice Client again later, you'll need to install it fresh.",
-		'UT4 Voice Client - Update Required', 'OKCancel', 'Warning')
+		"A new version of the UT4 Community Convergence Launcher is available (update $Version).`n`n" +
+		"To keep voice chat working correctly for everyone and keep all players in sync, you need to update before using the launcher.`n`n" +
+		"Click OK to install the update now and continue using the launcher.`n`n" +
+		"Click Cancel to skip the update. UT4 will revert to its factory settings and a standard Unreal Tournament 4 desktop shortcut will be created. You can still play without Convergence's gameplay and voice chat improvements. To use the launcher again later, install it fresh.",
+		'UT4 Community Convergence Launcher - Update Required', 'OKCancel', 'Warning')
 }
 
 function Expand-UpdatePackage([string]$Archive, [string]$Destination) {
@@ -157,7 +158,7 @@ function Start-VoiceClient {
 	$owned = $false
 	try {
 		$owned = $mutex.WaitOne(0)
-		if (-not $owned) { throw 'UT4 Voice Client is already starting or updating.' }
+		if (-not $owned) { throw 'UT4 Community Convergence Launcher is already starting or updating.' }
 		if ($WaitForProcess -gt 0) {
 			$parent = Get-Process -Id $WaitForProcess -ErrorAction SilentlyContinue
 			if ($parent -and -not $parent.WaitForExit(30000)) { throw 'The previous launcher did not exit before the update.' }
@@ -177,22 +178,25 @@ function Start-VoiceClient {
 			}
 			Add-Content -LiteralPath $log -Value ("{0:u} Update failed: {1}" -f [datetime]::Now, $_.Exception.Message)
 			$null = [Windows.Forms.MessageBox]::Show(
-				"The Voice Client cannot start because it could not verify the latest update with the master server:`n`n$($_.Exception.Message)`n`nUT4 was not launched. Check your connection and try again.",
-				'UT4 Voice Client update', 'OK', 'Error')
+				"The launcher cannot start because it could not verify the latest update:`n`n$($_.Exception.Message)`n`nUT4 was not launched. Check your connection and try again.",
+				'UT4 Community Convergence Launcher update', 'OK', 'Error')
 			return
 		}
 		$launcher = Join-Path $directory 'voice_login.exe'
 		if (-not (Test-SavedVoiceAccount $directory)) {
 			$null = [Windows.Forms.MessageBox]::Show(
-				"You are not logged in to the UT4 Voice Client. Sign in with the UT4 Voice Account Setup window before using the Voice Client to play UT4. You can't use the Voice Client unless the master server can verify your account.",
-				'UT4 Voice Client - Login Required', 'OK', 'Warning')
+				"You are not logged in to UT4 Community Convergence Launcher. Sign in with UT4 Convergence Account Setup before playing. The master server must verify your account.",
+				'UT4 Community Convergence Launcher - Login Required', 'OK', 'Warning')
 			$null = Start-Process -FilePath $launcher
 			return
 		}
 		$null = Start-Process -FilePath $launcher -ArgumentList @('--launch-game-ready', ('"' + $GamePath + '"')) -WindowStyle Hidden
+		$scriptPath = Join-Path $directory 'Start-UT4Voice.ps1'
+		$overlayArguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -Overlay' -f $scriptPath
+		$null = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $overlayArguments -WindowStyle Hidden
 	} catch {
 		Add-Content -LiteralPath $log -Value ("{0:u} Startup failed: {1}" -f [datetime]::Now, $_.Exception.Message)
-		$null = [Windows.Forms.MessageBox]::Show($_.Exception.Message, 'UT4 Voice Client', 'OK', 'Error')
+		$null = [Windows.Forms.MessageBox]::Show($_.Exception.Message, 'UT4 Community Convergence Launcher', 'OK', 'Error')
 	} finally {
 		if ($owned) { $mutex.ReleaseMutex() }
 		$mutex.Dispose()
@@ -209,7 +213,8 @@ function Invoke-FriendsRequest([string]$Method, [string]$Path, [string]$Authoriz
 	try {
 		$uri = 'https://master-ut4.timiimit.com' + $Path
 		$request = New-Object Net.Http.HttpRequestMessage([Net.Http.HttpMethod]::new($Method), $uri)
-		if (-not $request.Headers.TryAddWithoutValidation('Authorization', $Authorization)) { throw 'Could not set authentication header.' }
+		if (-not [string]::IsNullOrWhiteSpace($Authorization) -and
+			-not $request.Headers.TryAddWithoutValidation('Authorization', $Authorization)) { throw 'Could not set authentication header.' }
 		if ($Method -eq 'POST') { $request.Content = New-Object Net.Http.StringContent($Body, [Text.Encoding]::UTF8, 'application/x-www-form-urlencoded') }
 		try { $response = $client.SendAsync($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult() }
 		catch { throw 'Could not connect to the master server.' }
@@ -237,11 +242,11 @@ function Invoke-FriendsRequest([string]$Method, [string]$Path, [string]$Authoriz
 
 function Read-FriendsCredential([string]$Path) {
 	Add-Type -AssemblyName System.Security
-	if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw 'No saved account found. Run UT4 Voice Account Setup first.' }
+	if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw 'No saved account found. Run UT4 Convergence Account Setup first.' }
 	$size = (Get-Item -LiteralPath $Path).Length
-	if ($size -le 0 -or $size -gt 65536) { throw 'Saved account data is invalid. Run UT4 Voice Account Setup again.' }
+	if ($size -le 0 -or $size -gt 65536) { throw 'Saved account data is invalid. Run UT4 Convergence Account Setup again.' }
 	$encrypted = [IO.File]::ReadAllBytes($Path)
-	if ($encrypted.Length -eq 0 -or $encrypted.Length -gt 65536) { throw 'Saved account data is invalid. Run UT4 Voice Account Setup again.' }
+	if ($encrypted.Length -eq 0 -or $encrypted.Length -gt 65536) { throw 'Saved account data is invalid. Run UT4 Convergence Account Setup again.' }
 	$plain = [Security.Cryptography.ProtectedData]::Unprotect($encrypted, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
 	try { return [Text.UTF8Encoding]::new($false, $true).GetString($plain) }
 	finally { [Array]::Clear($plain, 0, $plain.Length) }
@@ -293,7 +298,7 @@ function Get-VoiceFriends([string]$Username, [string]$Password) {
 		$result = foreach ($record in $records) {
 			if (-not $names.ContainsKey($record.Id)) { throw 'Master server did not return every friend display name.' }
 			$state = if ($record.Status -ceq 'ACCEPTED') { 'Friend' } elseif ($record.Direction -ceq 'INBOUND') { 'Incoming request' } else { 'Outgoing request' }
-			[pscustomobject]@{ Name = $names[$record.Id]; Status = $state }
+			[pscustomobject]@{ Id = $record.Id; Name = $names[$record.Id]; Status = $state }
 		}
 		return [pscustomobject]@{ Friends = @($result | Sort-Object Name); Warning = '' }
 	} finally {
@@ -304,39 +309,377 @@ function Get-VoiceFriends([string]$Username, [string]$Password) {
 	}
 }
 
-function Show-VoiceFriends {
+function Invoke-VoicePresenceHelper([string]$Helper, [string]$AccountIds) {
+	$output = @(& $Helper '--query-presence' $AccountIds 2>&1)
+	return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $output }
+}
+
+function Get-VoicePresence([string[]]$AccountIds) {
+	$online = @{}
+	if ($AccountIds.Count -eq 0) { return $online }
+	foreach ($name in @('VIVOX_RELAY_HOST', 'VIVOX_RELAY_PORT')) {
+		if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name, 'Process'))) {
+			$value = [Environment]::GetEnvironmentVariable($name, 'User')
+			if (-not [string]::IsNullOrWhiteSpace($value)) { [Environment]::SetEnvironmentVariable($name, $value, 'Process') }
+		}
+	}
+	$helper = Join-Path $PSScriptRoot 'voice_login.exe'
+	if (-not (Test-Path -LiteralPath $helper -PathType Leaf)) { throw 'The relay presence helper is missing. Repair the UT4 Community Convergence Launcher installation.' }
+	for ($offset = 0; $offset -lt $AccountIds.Count; $offset += 75) {
+		$end = [Math]::Min($offset + 74, $AccountIds.Count - 1)
+		$batch = @($AccountIds[$offset..$end])
+		$requested = @{}
+		foreach ($id in $batch) {
+			if ($id -notmatch '^[0-9a-fA-F]{32}$' -or $requested.ContainsKey($id.ToLowerInvariant())) { throw 'The friend list contains invalid or duplicate account IDs.' }
+			$requested[$id.ToLowerInvariant()] = $true
+		}
+		$result = Invoke-VoicePresenceHelper $helper ($batch -join ',')
+		if ($result.ExitCode -ne 0) {
+			$detail = @($result.Output | ForEach-Object { $_.ToString() }) -join ' '
+			if ([string]::IsNullOrWhiteSpace($detail)) { $detail = 'voice_login.exe failed without reporting a reason.' }
+			throw "Relay presence lookup failed: $detail"
+		}
+		foreach ($line in @($result.Output)) {
+			$id = ([string]$line).Trim().ToLowerInvariant()
+			if ($id -notmatch '^[0-9a-f]{32}$' -or -not $requested.ContainsKey($id) -or $online.ContainsKey($id)) {
+				throw 'The relay returned an invalid or unexpected presence response.'
+			}
+			$online[$id] = $true
+		}
+	}
+	return $online
+}
+
+function Get-VoiceMatchPresence([string[]]$AccountIds) {
+	$inMatch = @{}
+	if ($AccountIds.Count -eq 0) { return $inMatch }
+	$requested = @{}
+	foreach ($id in $AccountIds) {
+		if ($id -notmatch '^[0-9a-fA-F]{32}$' -or $requested.ContainsKey($id.ToLowerInvariant())) { throw 'The friend list contains invalid or duplicate account IDs.' }
+		$requested[$id.ToLowerInvariant()] = $true
+	}
+	$json = Invoke-FriendsRequest 'GET' '/ut/api/matchmaking/session/matchMakingRequest' '' ''
+	if (-not $json.TrimStart().StartsWith('[')) { throw 'Master server returned an invalid match response.' }
+	$serverList = ConvertFrom-Json -InputObject $json
+	if ($serverList.Count -gt 1000) { throw 'Master server returned too many matches.' }
+	foreach ($match in $serverList) {
+		$matchingPlayers = @{}
+		foreach ($field in @('publicPlayers', 'privatePlayers')) {
+			$players = $match.$field
+			if ($null -eq $players -or $players -isnot [array]) { throw 'Master server returned an invalid match player list.' }
+			foreach ($id in $players) {
+				$accountId = [string]$id
+				if ($accountId -notmatch '^[0-9a-fA-F]{32}$') { throw 'Master server returned an invalid match player ID.' }
+				$key = $accountId.ToLowerInvariant()
+				if ($requested.ContainsKey($key)) { $matchingPlayers[$key] = $true }
+			}
+		}
+		if ($matchingPlayers.Count -eq 0) { continue }
+		$serverId = [string]$match.id
+		$address = [string]$match.serverAddress
+		$port = 0
+		$openPublicPlayers = 0
+		$openPrivatePlayers = 0
+		$parsedAddress = $null
+		if ($serverId -notmatch '^[0-9a-fA-F]{32}$' -or
+			-not [Net.IPAddress]::TryParse($address, [ref]$parsedAddress) -or
+			$parsedAddress.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or
+			-not [int]::TryParse([string]$match.serverPort, [ref]$port) -or $port -lt 1 -or $port -gt 65535 -or
+			-not [int]::TryParse([string]$match.openPublicPlayers, [ref]$openPublicPlayers) -or $openPublicPlayers -lt 0 -or
+			-not [int]::TryParse([string]$match.openPrivatePlayers, [ref]$openPrivatePlayers) -or $openPrivatePlayers -lt 0) {
+			throw 'Master server returned invalid join information for a friend match.'
+		}
+		foreach ($key in $matchingPlayers.Keys) {
+			$inMatch[$key] = [pscustomobject]@{
+				Id = $serverId.ToLowerInvariant()
+				Address = $parsedAddress.ToString()
+				Port = $port
+				ServerName = [string]$match.serverName
+				OpenPublicPlayers = $openPublicPlayers
+				OpenPrivatePlayers = $openPrivatePlayers
+				IsFull = (($openPublicPlayers + $openPrivatePlayers) -eq 0)
+				AllowJoinInProgress = [bool]$match.allowJoinInProgress
+			}
+		}
+	}
+	return $inMatch
+}
+
+function Invoke-VoiceFriendJoinRegistration([string]$Username, [string]$Password, [string]$ServerId) {
+	if ($ServerId -notmatch '^[0-9a-fA-F]{32}$') { throw 'The selected match has an invalid session ID.' }
+	$basic = 'Basic MzRhMDJjZjhmNDQxNGUyOWIxNTkyMTg3NmRhMzZmOWE6ZGFhZmJjY2M3Mzc3NDUwMzlkZmZlNTNkOTRmYzc2Y2Y='
+	$body = 'grant_type=password&username=' + [uri]::EscapeDataString($Username) + '&password=' + [uri]::EscapeDataString($Password)
+	$token = $null
+	try {
+		$login = Invoke-FriendsRequest 'POST' '/account/api/oauth/token' $basic $body | ConvertFrom-Json
+		$token = [string]$login.access_token
+		$account = [string]$login.account_id
+		if ($token -notmatch '^[A-Za-z0-9._~-]{1,2048}$' -or $account -notmatch '^[0-9a-fA-F]{32}$') { throw 'Master server returned an invalid login response.' }
+		$path = '/ut/api/matchmaking/session/' + $ServerId + '/join?accountId=' + $account
+		$null = Invoke-FriendsRequest 'POST' $path ('Bearer ' + $token) ''
+	} finally {
+		if ($token -and $token -match '^[A-Za-z0-9._~-]{1,2048}$') {
+			try { $null = Invoke-FriendsRequest 'DELETE' ('/account/api/oauth/sessions/kill/' + [uri]::EscapeDataString($token)) ('Bearer ' + $token) '' }
+			catch { throw 'Could not close the temporary master server session; it will expire on the server.' }
+		}
+	}
+}
+
+function Get-VoiceJoinCommand([string]$Address, [int]$Port, [string]$FriendId) {
+	$parsedAddress = $null
+	if (-not [Net.IPAddress]::TryParse($Address, [ref]$parsedAddress) -or
+		$parsedAddress.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or $Port -lt 1 -or $Port -gt 65535) {
+		throw 'The selected match has invalid server connection details.'
+	}
+	if ($FriendId -notmatch '^[0-9a-fA-F]{32}$') { throw 'The selected friend has an invalid account ID.' }
+	return 'open ' + $parsedAddress.ToString() + ':' + $Port + '?Friend=' + $FriendId.ToLowerInvariant()
+}
+
+function Send-VoiceJoinCommand([string]$Address, [int]$Port, [string]$FriendId) {
+	$command = Get-VoiceJoinCommand $Address $Port $FriendId
+	$game = @(Get-Process -Name 'UE4-Win64-Shipping', 'UnrealTournament-Win64-Shipping', 'UnrealTournament', 'UE4' -ErrorAction SilentlyContinue |
+		Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1)
+	if ($game.Count -eq 0) { throw 'UT4 is not running with an active game window.' }
+	if (-not ('VoiceFriendsInput' -as [type])) {
+		Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class VoiceFriendsInput {
+	[DllImport("user32.dll", SetLastError = true)] public static extern bool SetForegroundWindow(IntPtr handle);
+	[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+	[DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+	public const uint KEYEVENTF_KEYUP = 0x0002;
+}
+'@
+	}
+	if (-not [VoiceFriendsInput]::SetForegroundWindow($game[0].MainWindowHandle)) { throw 'Could not activate the UT4 window to send the join command.' }
+	Start-Sleep -Milliseconds 300
+	if ([VoiceFriendsInput]::GetForegroundWindow() -ne $game[0].MainWindowHandle) { throw 'UT4 did not become the active window; the join command was not sent.' }
+	[VoiceFriendsInput]::keybd_event(0x10, 0, 0, [UIntPtr]::Zero)
+	[VoiceFriendsInput]::keybd_event(0xC0, 0, 0, [UIntPtr]::Zero)
+	[VoiceFriendsInput]::keybd_event(0xC0, 0, [VoiceFriendsInput]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
+	[VoiceFriendsInput]::keybd_event(0x10, 0, [VoiceFriendsInput]::KEYEVENTF_KEYUP, [UIntPtr]::Zero)
+	Start-Sleep -Milliseconds 250
+	[Windows.Forms.SendKeys]::SendWait($command)
+	[Windows.Forms.SendKeys]::SendWait('{ENTER}')
+}
+
+function Get-VoiceFriendsArtworkLocation {
+	return 'https://www.gamersonlinux.com/forum/attachments/utfour-13-jpg.24566/'
+}
+
+function Update-VoiceFriendsArtwork($Form, $List, $Bottom, $Image) {
+	if (-not $Image -or $Form.ClientSize.Width -le 0 -or $Form.ClientSize.Height -le 0 -or
+		$List.Width -le 0 -or $List.Height -le 0 -or $Bottom.Width -le 0 -or $Bottom.Height -le 0) { return }
+	$canvas = New-Object Drawing.Bitmap($Form.ClientSize.Width, $Form.ClientSize.Height)
+	$graphics = [Drawing.Graphics]::FromImage($canvas)
+	try {
+		$graphics.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+		$graphics.DrawImage($Image, 0, 0, $canvas.Width, $canvas.Height)
+		foreach ($control in @($List, $Bottom)) {
+			$rect = New-Object Drawing.Rectangle($control.Left, $control.Top, $control.Width, $control.Height)
+			$previous = $control.BackgroundImage
+			$control.BackgroundImage = $canvas.Clone($rect, $canvas.PixelFormat)
+			if ($previous) { $previous.Dispose() }
+		}
+		$List.Invalidate()
+	} finally { $graphics.Dispose(); $canvas.Dispose() }
+}
+
+function Show-VoiceFriends([switch]$Overlay) {
 	Add-Type -AssemblyName System.Windows.Forms
 	Add-Type -AssemblyName System.Drawing
+	if (-not ('VoiceFriendsListView' -as [type])) {
+		Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+public class VoiceFriendsListView : ListView {
+	public VoiceFriendsListView() { OwnerDraw = true; }
+	protected override void OnDrawColumnHeader(DrawListViewColumnHeaderEventArgs e) { e.DrawDefault = true; }
+	protected override void OnDrawItem(DrawListViewItemEventArgs e) { if (View != View.Details) e.DrawDefault = true; }
+	protected override void OnDrawSubItem(DrawListViewSubItemEventArgs e) {
+		if (BackgroundImage == null) { e.DrawDefault = true; return; }
+		if (e.Item.Selected && (Focused || !HideSelection)) {
+			using (var brush = new SolidBrush(SystemColors.Highlight)) e.Graphics.FillRectangle(brush, e.Bounds);
+		} else {
+			GraphicsState state = e.Graphics.Save();
+			e.Graphics.SetClip(e.Bounds);
+			e.Graphics.DrawImageUnscaled(BackgroundImage, 0, 0);
+			e.Graphics.Restore(state);
+		}
+		Rectangle text = e.Bounds;
+		text.X += 3; text.Width = System.Math.Max(0, text.Width - 6);
+		TextFormatFlags flags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
+			TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping;
+		Rectangle shadow = text; shadow.Offset(1, 1);
+		TextRenderer.DrawText(e.Graphics, e.SubItem.Text, Font, shadow, Color.Black, flags);
+		TextRenderer.DrawText(e.Graphics, e.SubItem.Text, Font, text, Color.White, flags);
+		if (e.ColumnIndex == 0 && e.Item.Focused && Focused) e.DrawFocusRectangle(e.Bounds);
+	}
+}
+public class VoiceFriendsButton : Button {
+	private bool hovered;
+	private bool pressed;
+	public VoiceFriendsButton() {
+		SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+		FlatStyle = FlatStyle.Flat;
+		UseVisualStyleBackColor = false;
+	}
+	protected override void OnMouseEnter(System.EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
+	protected override void OnMouseLeave(System.EventArgs e) { hovered = false; pressed = false; Invalidate(); base.OnMouseLeave(e); }
+	protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { pressed = true; Invalidate(); } base.OnMouseDown(e); }
+	protected override void OnMouseUp(MouseEventArgs e) { pressed = false; Invalidate(); base.OnMouseUp(e); }
+	protected override void OnKeyDown(KeyEventArgs e) { if (e.KeyCode == Keys.Space) { pressed = true; Invalidate(); } base.OnKeyDown(e); }
+	protected override void OnKeyUp(KeyEventArgs e) { if (e.KeyCode == Keys.Space) { pressed = false; Invalidate(); } base.OnKeyUp(e); }
+	protected override void OnEnabledChanged(System.EventArgs e) { pressed = false; Invalidate(); base.OnEnabledChanged(e); }
+	protected override void OnGotFocus(System.EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+	protected override void OnLostFocus(System.EventArgs e) { pressed = false; Invalidate(); base.OnLostFocus(e); }
+	protected override void OnPaint(PaintEventArgs e) {
+		bool highContrast = SystemInformation.HighContrast;
+		Color fill = highContrast ? SystemColors.Control : !Enabled ? Color.FromArgb(56, 61, 68) :
+			pressed ? Color.FromArgb(29, 82, 119) : hovered ? Color.FromArgb(50, 124, 166) : Color.FromArgb(36, 100, 140);
+		Color border = highContrast ? SystemColors.ControlText : !Enabled ? Color.FromArgb(120, 127, 135) : Color.FromArgb(137, 200, 230);
+		Color text = highContrast ? (Enabled ? SystemColors.ControlText : SystemColors.GrayText) :
+			Enabled ? Color.White : Color.FromArgb(200, 205, 210);
+		Rectangle rect = ClientRectangle; rect.Width--; rect.Height--;
+		using (var brush = new SolidBrush(fill)) e.Graphics.FillRectangle(brush, ClientRectangle);
+		using (var pen = new Pen(border)) e.Graphics.DrawRectangle(pen, rect);
+		TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, text,
+			TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+		if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(rect, -4, -4), text, fill);
+	}
+}
+'@
+	}
 	$form = New-Object Windows.Forms.Form
-	$form.Text = 'UT4 Friends'; $form.ClientSize = New-Object Drawing.Size(520, 400)
-	$form.StartPosition = 'CenterScreen'; $form.MinimumSize = New-Object Drawing.Size(400, 300)
-	$list = New-Object Windows.Forms.ListView
-	$list.View = 'Details'; $list.FullRowSelect = $true; $list.Dock = 'Fill'
-	$null = $list.Columns.Add('Name', 300); $null = $list.Columns.Add('Relationship', 170)
-	$bottom = New-Object Windows.Forms.Panel; $bottom.Dock = 'Bottom'; $bottom.Height = 65
-	$refresh = New-Object Windows.Forms.Button; $refresh.Text = 'Refresh'; $refresh.SetBounds(10, 7, 100, 28)
-	$label = New-Object Windows.Forms.Label; $label.SetBounds(10, 41, 490, 20); $label.Text = 'Online status is not available.'
-	$bottom.Controls.Add($refresh); $bottom.Controls.Add($label); $form.Controls.Add($list); $form.Controls.Add($bottom)
-	$load = {
-		$refresh.Enabled = $false; $list.Items.Clear(); $label.Text = 'Loading friends...'; $form.Refresh()
+	$form.Text = 'UT4 Convergence Friends'; $form.ClientSize = New-Object Drawing.Size(620, 420)
+	$form.StartPosition = 'CenterScreen'; $form.MinimumSize = New-Object Drawing.Size(480, 320)
+	if ($Overlay) {
+		$workArea = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+		$form.StartPosition = 'Manual'; $form.Location = New-Object Drawing.Point([Math]::Max(0, $workArea.Right - 640), ($workArea.Top + 20))
+	}
+	$list = New-Object VoiceFriendsListView
+	$list.View = 'Details'; $list.FullRowSelect = $true; $list.MultiSelect = $false; $list.Dock = 'Fill'
+	$list.BackColor = [Drawing.Color]::FromArgb(20, 23, 28); $list.ForeColor = [Drawing.Color]::White
+	$null = $list.Columns.Add('Name', 220); $null = $list.Columns.Add('Relationship', 190); $null = $list.Columns.Add('Presence', 190)
+	$art = New-Object Windows.Forms.PictureBox; $art.Name = 'ArtworkImage'; $art.Visible = $false
+	$bottom = New-Object Windows.Forms.Panel; $bottom.Name = 'FriendsActions'; $bottom.Dock = 'Bottom'; $bottom.Height = 75; $bottom.BackColor = [Drawing.Color]::FromArgb(20, 23, 28)
+	$refresh = New-Object VoiceFriendsButton; $refresh.Text = 'Refresh'; $refresh.SetBounds(10, 7, 100, 28)
+	$join = New-Object VoiceFriendsButton; $join.Text = "Join Friend's Match"; $join.SetBounds(120, 7, 180, 28); $join.Enabled = $false
+	$label = New-Object Windows.Forms.Label; $label.SetBounds(10, 41, 590, 30); $label.Anchor = 'Left, Right, Top'; $label.ForeColor = [Drawing.Color]::White; $label.BackColor = [Drawing.Color]::Transparent; $label.Text = 'Presence information is not available.'
+	$artStatus = New-Object Windows.Forms.Label; $artStatus.Name = 'ArtworkStatus'; $artStatus.SetBounds(390, 12, 210, 20); $artStatus.Anchor = 'Top, Right'; $artStatus.TextAlign = 'MiddleRight'; $artStatus.ForeColor = [Drawing.Color]::White; $artStatus.BackColor = [Drawing.Color]::Transparent; $artStatus.Text = 'Loading artwork...'
+	$bottom.Controls.Add($refresh); $bottom.Controls.Add($join); $bottom.Controls.Add($label); $bottom.Controls.Add($artStatus); $form.Controls.Add($list); $form.Controls.Add($bottom); $form.Controls.Add($art)
+	$art.Add_LoadCompleted({
+		if ($form.IsDisposed -or $form.Disposing) { return }
+		if ($_.Error -or $_.Cancelled) { $artStatus.Text = 'Artwork unavailable.' }
+		else { Update-VoiceFriendsArtwork $form $list $bottom $art.Image; $artStatus.Visible = $false }
+	})
+	$form.Add_Resize({ if ($art.Image) { Update-VoiceFriendsArtwork $form $list $bottom $art.Image } })
+	$cachedFriends = $null
+	$joinMatch = {
+		if (-not $list.SelectedItems.Count) { return }
+		$selected = $list.SelectedItems[0]
+		$friend = $selected.Tag.Friend
+		if (-not $selected.Tag.Match) { return }
 		$username = $null; $password = $null
 		try {
+			$matches = Get-VoiceMatchPresence -AccountIds @($friend.Id)
+			$friendId = $friend.Id.ToLowerInvariant()
+			if (-not $matches.ContainsKey($friendId)) {
+				$label.Text = "`"$($friend.Name)`" is not in a match."
+				return
+			}
+			$match = $matches[$friendId]
+			if ($match.IsFull) {
+				$label.Text = "The match with `"$($friend.Name)`" is full."
+				return
+			}
+			if (-not $match.AllowJoinInProgress) {
+				$null = [Windows.Forms.MessageBox]::Show($form, 'This match does not allow joining after it has started.', 'UT4 Convergence Friends', 'OK', 'Information')
+				return
+			}
 			$username = Get-SavedFriendsCredential 'username'; $password = Get-SavedFriendsCredential 'password'
-			$data = Get-VoiceFriends $username $password
+			$null = Invoke-VoiceFriendJoinRegistration $username $password $match.Id
+			Send-VoiceJoinCommand $match.Address $match.Port $friend.Id
+		} catch {
+			if ($_.Exception.Message -match 'HTTP 404') { $label.Text = "`"$($friend.Name)`" is not in a match." }
+			else { $null = [Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, 'UT4 Convergence Friends - Join Failed', 'OK', 'Error') }
+		} finally { $username = $null; $password = $null }
+	}
+	$list.Add_SelectedIndexChanged({
+		$join.Enabled = $false
+		if ($list.SelectedItems.Count -gt 0) {
+			$selected = $list.SelectedItems[0]
+			$join.Enabled = ($null -ne $selected.Tag.Match -and $selected.Tag.Match.AllowJoinInProgress)
+		}
+	})
+	$list.Add_DoubleClick({ & $joinMatch })
+	$list.Add_KeyDown({ if ($_.KeyCode -eq [Windows.Forms.Keys]::Enter) { $_.Handled = $true; & $joinMatch } })
+	$join.Add_Click({ & $joinMatch })
+	$load = {
+		param([bool]$ReloadFriends = $false, [bool]$ShowErrors = $false)
+		$refresh.Enabled = $false; $join.Enabled = $false; $list.Items.Clear(); $label.Text = 'Loading friends and presence...'; $form.Refresh()
+		$username = $null; $password = $null
+		try {
+			if ($ReloadFriends -or $null -eq $cachedFriends) {
+				$username = Get-SavedFriendsCredential 'username'; $password = Get-SavedFriendsCredential 'password'
+				$data = Get-VoiceFriends $username $password
+				$cachedFriends = @($data.Friends)
+			}
+			$data = [pscustomobject]@{ Friends = @($cachedFriends) }
+			$acceptedIds = @($data.Friends | Where-Object { $_.Status -ceq 'Friend' } | ForEach-Object { $_.Id })
+			$presence = @{}
+			$matchPresence = @{}
+			$presenceErrors = @()
+			if ($acceptedIds.Count -gt 0) {
+				try { $presence = Get-VoicePresence -AccountIds $acceptedIds }
+				catch { $presenceErrors += "relay: $($_.Exception.Message)" }
+				try { $matchPresence = Get-VoiceMatchPresence -AccountIds $acceptedIds }
+				catch { $presenceErrors += "match list: $($_.Exception.Message)" }
+			}
 			foreach ($friend in $data.Friends) {
 				$item = New-Object Windows.Forms.ListViewItem($friend.Name)
-				$null = $item.SubItems.Add($friend.Status); $null = $list.Items.Add($item)
+				$null = $item.SubItems.Add($friend.Status)
+				$friendId = $friend.Id.ToLowerInvariant()
+				$friendMatch = if ($matchPresence.ContainsKey($friendId)) { $matchPresence[$friendId] } else { $null }
+				$relayStatus = if ($friend.Status -cne 'Friend') { 'N/A' } elseif ($friendMatch) { 'Online (In Match)' } elseif ($presence.ContainsKey($friendId)) { 'Online (Voice Client)' } elseif ($presenceErrors.Count -gt 0) { 'Unknown' } else { 'Offline' }
+				$item.Tag = [pscustomobject]@{ Friend = $friend; Match = $friendMatch }
+				$null = $item.SubItems.Add($relayStatus); $null = $list.Items.Add($item)
 			}
-			$label.Text = "$($data.Friends.Count) entries. Online status is not available."
+			if ($presenceErrors.Count -gt 0) { $label.Text = "Some presence sources are unavailable: $($presenceErrors -join '; ')" }
+			elseif ($data.Friends.Count -eq 0) { $label.Text = 'No friends found.' }
+			else { $label.Text = '' }
 		} catch {
 			$label.Text = 'Could not load friends.'
-			$null = [Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, 'UT4 Friends', 'OK', 'Error')
+			if ($ShowErrors) { $null = [Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, 'UT4 Convergence Friends', 'OK', 'Error') }
 		} finally { $username = $null; $password = $null; $refresh.Enabled = $true }
 	}
-	$refresh.Add_Click($load); $form.Add_Shown($load)
-	try { $null = $form.ShowDialog() } finally { $form.Dispose() }
+	$timer = New-Object Windows.Forms.Timer; $timer.Interval = 30000
+	$timer.Add_Tick({
+		if ($Overlay -and -not (Test-UT4GameRunning)) { $form.Close(); return }
+		if ($refresh.Enabled) { & $load $false $false }
+	})
+	$refresh.Add_Click({ & $load $true $true })
+	$form.Add_Shown({
+		try { $art.LoadAsync((Get-VoiceFriendsArtworkLocation)) }
+		catch { $artStatus.Text = 'Artwork unavailable.' }
+		& $load $true $true; $timer.Start()
+	})
+	try { $null = $form.ShowDialog() } finally {
+		$timer.Stop(); $timer.Dispose(); $art.CancelAsync()
+		if ($art.Image) { $art.Image.Dispose() }
+		if ($list.BackgroundImage) { $list.BackgroundImage.Dispose() }
+		if ($bottom.BackgroundImage) { $bottom.BackgroundImage.Dispose() }
+		$form.Dispose()
+	}
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-	if ($ShowFriends) { Show-VoiceFriends } else { Start-VoiceClient }
+	if ($ShowFriends) { Show-VoiceFriends -Overlay:$Overlay }
+	elseif ($Overlay) {
+		$deadline = [datetime]::UtcNow.AddMinutes(5)
+		while (-not (Test-UT4GameRunning) -and [datetime]::UtcNow -lt $deadline) { Start-Sleep -Seconds 1 }
+		if (Test-UT4GameRunning) { Show-VoiceFriends -Overlay }
+	} else { Start-VoiceClient }
 }

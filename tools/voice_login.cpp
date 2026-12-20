@@ -42,6 +42,8 @@
 #include "../ticket_service/winhttp_request.h"
 #include "../relay/ticket_store.h"
 #include "../relay/ticket.h"
+#include "../relay/client.h"
+#include "../relay/protocol.h"
 #include <windows.h>
 #include <winhttp.h>
 #include <algorithm>
@@ -78,6 +80,135 @@ unsigned short env_port_or(const char* name, unsigned short fallback) {
 	unsigned long value = std::strtoul(text.c_str(), &end, 10);
 	if (end == text.c_str() || *end != '\0' || value == 0 || value > 65535) return fallback;
 	return static_cast<unsigned short>(value);
+}
+
+bool parse_account_id(const std::wstring& text, voice_relay::AccountId& account) {
+	if (text.size() != account.size() * 2) return false;
+	for (std::size_t i = 0; i < account.size(); ++i) {
+		const wchar_t high_char = text[i * 2];
+		const wchar_t low_char = text[i * 2 + 1];
+		if (high_char > 127 || low_char > 127) return false;
+		const int high = voice_relay::secure::hex_value(static_cast<char>(high_char));
+		const int low = voice_relay::secure::hex_value(static_cast<char>(low_char));
+		if (high < 0 || low < 0) return false;
+		account[i] = static_cast<std::uint8_t>((high << 4) | low);
+	}
+	return true;
+}
+
+bool query_relay_presence(const std::wstring& account_list, std::vector<std::string>& online_ids, std::string& error) {
+	using namespace voice_relay;
+	std::vector<AccountId> accounts;
+	std::size_t offset = 0;
+	while (offset <= account_list.size()) {
+		const std::size_t end = account_list.find(L',', offset);
+		const std::size_t length = (end == std::wstring::npos ? account_list.size() : end) - offset;
+		AccountId account{};
+		if (!parse_account_id(account_list.substr(offset, length), account)) {
+			error = "friend account IDs must be comma-separated 32-character hexadecimal values";
+			return false;
+		}
+		if (std::find(accounts.begin(), accounts.end(), account) != accounts.end()) {
+			error = "friend account IDs must not contain duplicates";
+			return false;
+		}
+		accounts.push_back(account);
+		if (accounts.size() > protocol::max_presence_accounts) {
+			error = "at most 75 friend account IDs may be queried at once";
+			return false;
+		}
+		if (end == std::wstring::npos) break;
+		offset = end + 1;
+	}
+
+	secure::Key key{};
+	std::vector<std::uint8_t> ticket;
+	if (!secure::load_key_from_environment(key, error) || !TicketStore::load(ticket, error)) {
+		if (!ticket.empty()) SecureZeroMemory(ticket.data(), ticket.size());
+		SecureZeroMemory(key.data(), key.size());
+		return false;
+	}
+	Client client;
+	const std::string host = env_or("VIVOX_RELAY_HOST", "45.66.136.15");
+	const unsigned short port = env_port_or("VIVOX_RELAY_PORT", 52020);
+	bool ok = client.connect(host, port, key, error);
+	SecureZeroMemory(key.data(), key.size());
+	if (!ok) { SecureZeroMemory(ticket.data(), ticket.size()); return false; }
+	ULONGLONG deadline = GetTickCount64() + 15000;
+	while (client.state() != Client::State::connected) {
+		if (GetTickCount64() >= deadline) {
+			error = "timed out connecting to the relay";
+			SecureZeroMemory(ticket.data(), ticket.size());
+			return false;
+		}
+		if (!client.tick(100, error)) { SecureZeroMemory(ticket.data(), ticket.size()); return false; }
+	}
+	deadline = GetTickCount64() + 15000;
+	if (!client.enqueue(Frame{protocol::auth_ticket, ticket}, error)) {
+		SecureZeroMemory(ticket.data(), ticket.size());
+		return false;
+	}
+	SecureZeroMemory(ticket.data(), ticket.size());
+	bool ticket_accepted = false;
+	while (!ticket_accepted) {
+		if (GetTickCount64() >= deadline) { error = "timed out authenticating with the relay"; return false; }
+		if (!client.tick(100, error)) return false;
+		Frame response;
+		while (client.pop(response)) {
+			if (response.type != protocol::reply || response.payload.size() != 2 ||
+				response.payload[0] != protocol::auth_ticket) {
+				error = "relay returned an unexpected response during ticket authentication";
+				return false;
+			}
+			if (response.payload[1] != static_cast<std::uint8_t>(protocol::Status::ok)) {
+				error = "relay rejected the cached account ticket";
+				return false;
+			}
+			ticket_accepted = true;
+		}
+	}
+	deadline = GetTickCount64() + 15000;
+	Frame query{protocol::presence_query, {}};
+	for (const AccountId& account : accounts)
+		query.payload.insert(query.payload.end(), account.begin(), account.end());
+	if (!client.enqueue(query, error)) return false;
+	while (GetTickCount64() < deadline) {
+		if (!client.tick(100, error)) return false;
+		Frame response;
+		while (client.pop(response)) {
+			if (response.type == protocol::reply && response.payload.size() == 2 &&
+				response.payload[0] == protocol::presence_query) {
+				error = "relay rejected the presence query with status " + std::to_string(response.payload[1]);
+				return false;
+			}
+			if (response.type != protocol::presence_result || response.payload.size() % Ticket::account_id_size != 0) {
+				error = "relay returned an invalid presence response";
+				return false;
+			}
+			std::vector<AccountId> returned;
+			for (std::size_t i = 0; i < response.payload.size(); i += Ticket::account_id_size) {
+				AccountId account{};
+				std::copy_n(response.payload.begin() + i, account.size(), account.begin());
+				if (std::find(accounts.begin(), accounts.end(), account) == accounts.end() ||
+					std::find(returned.begin(), returned.end(), account) != returned.end()) {
+					error = "relay returned an unexpected or duplicate account ID";
+					return false;
+				}
+				returned.push_back(account);
+				static constexpr char digits[] = "0123456789abcdef";
+				std::string encoded;
+				encoded.reserve(account.size() * 2);
+				for (std::uint8_t byte : account) {
+					encoded.push_back(digits[byte >> 4]);
+					encoded.push_back(digits[byte & 0x0F]);
+				}
+				online_ids.push_back(std::move(encoded));
+			}
+			return true;
+		}
+	}
+	error = "timed out waiting for relay presence";
+	return false;
 }
 
 DWORD env_minutes_or(const char* name, DWORD fallback_minutes) {
@@ -404,22 +535,22 @@ int launch_game(const std::wstring& game_path) {
 		"Basic MzRhMDJjZjhmNDQxNGUyOWIxNTkyMTg3NmRhMzZmOWE6ZGFhZmJjY2M3Mzc3NDUwMzlkZmZlNTNkOTRmYzc2Y2Y=");
 	if (is_ut4_process_running()) {
 		MessageBoxW(nullptr,
-			L"Close UT4 before starting or updating the voice client.",
-			L"UT4 Voice Client", MB_OK | MB_ICONWARNING);
+			L"Close UT4 before starting or updating the launcher.",
+			L"UT4 Community Convergence Launcher", MB_OK | MB_ICONWARNING);
 		return 1;
 	}
 	if (!has_saved_login_credentials()) {
-		std::wstring message = L"You are not logged in to the UT4 Voice Client.\n\n"
-			L"Use the 'UT4 Voice Account Setup' shortcut to sign in with the master server before launching UT4.\n\n"
-			L"You can't use the Voice Client unless the master server can verify your account.";
-		MessageBoxW(nullptr, message.c_str(), L"UT4 Voice Client - Login Required", MB_OK | MB_ICONWARNING);
+		std::wstring message = L"You are not logged in to UT4 Community Convergence Launcher.\n\n"
+			L"Use the 'UT4 Convergence Account Setup' shortcut to sign in with the master server before launching UT4.\n\n"
+			L"You can't use the launcher unless the master server can verify your account.";
+		MessageBoxW(nullptr, message.c_str(), L"UT4 Community Convergence Launcher - Login Required", MB_OK | MB_ICONWARNING);
 		return 1;
 	}
 	if (!refresh_login(master_host, basic_auth, error)) {
-		std::wstring message = L"You are not logged in to the UT4 Voice Client.\n\n"
+		std::wstring message = L"You are not logged in to UT4 Community Convergence Launcher.\n\n"
 			L"The client could not connect to the UT4 master server or validate your login:\n\n" + widen(error) +
-			L"\n\nUT4 was not launched. You can't use the Voice Client unless the master server can verify your account. Sign in again with 'UT4 Voice Account Setup'.";
-		MessageBoxW(nullptr, message.c_str(), L"UT4 Voice Client - Login Required", MB_OK | MB_ICONERROR);
+			L"\n\nUT4 was not launched. The master server must verify your account. Sign in again with 'UT4 Convergence Account Setup'.";
+		MessageBoxW(nullptr, message.c_str(), L"UT4 Community Convergence Launcher - Login Required", MB_OK | MB_ICONERROR);
 		return 1;
 	}
 	if (!apply_voice_ini_patch(error)) {
@@ -432,8 +563,8 @@ int launch_game(const std::wstring& game_path) {
 	error.clear();
 	if (!load_game_exchange_code(code_path, code, error)) {
 		std::wstring message = L"UT4 was not launched because the fresh game login could not be read:\n\n" +
-			widen(error) + L"\n\nTry launching the Voice Client again.";
-		MessageBoxW(nullptr, message.c_str(), L"UT4 Voice Client - Login Required", MB_OK | MB_ICONERROR);
+			widen(error) + L"\n\nTry launching Convergence again.";
+		MessageBoxW(nullptr, message.c_str(), L"UT4 Community Convergence Launcher - Login Required", MB_OK | MB_ICONERROR);
 		return 1;
 	}
 
@@ -724,7 +855,7 @@ int run() {
 	wipe(game_code);
 
 	std::printf("VOICE_LOGIN_OK\n");
-	std::printf("The next UT4 Voice Client launch will sign in automatically.\n");
+	std::printf("The next UT4 Community Convergence Launcher start will sign in automatically.\n");
 	return 0;
 }
 
@@ -732,8 +863,8 @@ int launch_with_updates(const std::wstring& game_path) {
 	const std::string script = client_data_path("Start-UT4Voice.ps1");
 	if (script.empty() || GetFileAttributesA(script.c_str()) == INVALID_FILE_ATTRIBUTES ||
 		game_path.find(L'"') != std::wstring::npos) {
-		MessageBoxW(nullptr, L"The automatic updater is missing or the game path is invalid. Reinstall the complete UT4 Voice Client package.",
-			L"UT4 Voice Client", MB_OK | MB_ICONERROR);
+		MessageBoxW(nullptr, L"The automatic updater is missing or the game path is invalid. Reinstall the complete UT4 Community Convergence Launcher package.",
+			L"UT4 Community Convergence Launcher", MB_OK | MB_ICONERROR);
 		return 1;
 	}
 	std::wstring command = L"powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" +
@@ -745,7 +876,7 @@ int launch_with_updates(const std::wstring& game_path) {
 	if (!CreateProcessW(nullptr, arguments.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
 		nullptr, nullptr, &startup, &process)) {
 		MessageBoxW(nullptr, L"Windows could not start the automatic updater. UT4 was not launched.",
-			L"UT4 Voice Client", MB_OK | MB_ICONERROR);
+			L"UT4 Community Convergence Launcher", MB_OK | MB_ICONERROR);
 		return 1;
 	}
 	CloseHandle(process.hThread);
@@ -758,8 +889,18 @@ int launch_with_updates(const std::wstring& game_path) {
 int wmain(int argc, wchar_t** argv) {
 	if (argc == 3 && std::wstring(argv[1]) == L"--launch-game") return launch_with_updates(argv[2]);
 	if (argc == 3 && std::wstring(argv[1]) == L"--launch-game-ready") return launch_game(argv[2]);
+	if (argc == 3 && std::wstring(argv[1]) == L"--query-presence") {
+		std::vector<std::string> online_ids;
+		std::string error;
+		if (!query_relay_presence(argv[2], online_ids, error)) {
+			std::fprintf(stderr, "voice_login: %s\n", error.c_str());
+			return 1;
+		}
+		for (const std::string& account : online_ids) std::printf("%s\n", account.c_str());
+		return 0;
+	}
 	if (argc != 1) {
-		std::fprintf(stderr, "Usage: voice_login.exe [--launch-game <UT4 executable>]\n");
+		std::fprintf(stderr, "Usage: voice_login.exe [--launch-game <UT4 executable> | --query-presence <comma-separated-account-IDs>]\n");
 		return 1;
 	}
 	int exit_code = run();

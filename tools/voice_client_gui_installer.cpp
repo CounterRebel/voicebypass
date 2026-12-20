@@ -384,11 +384,11 @@ void set_status(const wchar_t* text) {
 }
 
 void show_error(HWND owner, const wchar_t* text) {
-	MessageBoxW(owner, text, L"UT4 Voice Client Installer", MB_OK | MB_ICONERROR);
+	MessageBoxW(owner, text, L"UT4 Community Convergence Launcher Installer", MB_OK | MB_ICONERROR);
 }
 
 void show_info(HWND owner, const wchar_t* text) {
-	MessageBoxW(owner, text, L"UT4 Voice Client Installer", MB_OK | MB_ICONINFORMATION);
+	MessageBoxW(owner, text, L"UT4 Community Convergence Launcher Installer", MB_OK | MB_ICONINFORMATION);
 }
 
 bool is_directory(const std::wstring& path) {
@@ -499,21 +499,22 @@ bool create_client_shortcuts(const std::wstring& root, std::wstring& error) {
 	}
 	for (const auto& desktop : desktops) {
 		for (const wchar_t* name : {L"UT4 Voice Host.lnk", L"Unreal Tournament 4 with Voice.lnk",
-			L"UT4 Voice Client.lnk", L"UT4 Voice Account Setup.lnk", L"UT4 Friends.lnk", L"UT4 Voice Friends.lnk", L"UT4 Voice Client Uninstaller.lnk"}) {
+			L"UT4 Voice Client.lnk", L"UT4 Voice Account Setup.lnk", L"UT4 Friends.lnk", L"UT4 Voice Friends.lnk", L"UT4 Voice Client Uninstaller.lnk",
+			L"UT4 Community Convergence Launcher.lnk", L"UT4 Convergence Account Setup.lnk", L"UT4 Convergence Friends.lnk", L"UT4 Convergence Uninstaller.lnk"}) {
 			delete_file_if_present(desktop + L"\\" + name);
 		}
 	}
 	const std::wstring& desktop = desktops.front();
 	const std::wstring powershell = known_folder(FOLDERID_System, nullptr) + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
-	const bool created = create_shortcut(desktop + L"\\UT4 Voice Account Setup.lnk", g_login_path, L"",
+	const bool created = create_shortcut(desktop + L"\\UT4 Convergence Account Setup.lnk", g_login_path, L"",
 		L"Change the UT4 account used for automatic voice chat authentication", g_login_path) &&
-		create_shortcut(desktop + L"\\UT4 Voice Client.lnk", g_login_path,
-			L"--launch-game \"" + g_game_path + L"\"", L"Start UT4 with voice chat", g_game_path, SW_HIDE) &&
-		create_shortcut(desktop + L"\\UT4 Friends.lnk", powershell,
+		create_shortcut(desktop + L"\\UT4 Community Convergence Launcher.lnk", g_login_path,
+			L"--launch-game \"" + g_game_path + L"\"", L"Start UT4 with Convergence", g_game_path, SW_HIDE) &&
+		create_shortcut(desktop + L"\\UT4 Convergence Friends.lnk", powershell,
 			L"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + g_install_dir + L"\\Start-UT4Voice.ps1\" -ShowFriends",
 			L"Show master server friends", g_login_path, SW_HIDE) &&
-		create_shortcut(desktop + L"\\UT4 Voice Client Uninstaller.lnk", uninstaller, L"",
-			L"Remove UT4 Voice Client", uninstaller);
+		create_shortcut(desktop + L"\\UT4 Convergence Uninstaller.lnk", uninstaller, L"",
+			L"Remove UT4 Community Convergence Launcher", uninstaller);
 	for (const auto& changed_desktop : desktops) notify_desktop_changed(changed_desktop);
 	if (!created) {
 		error = L"Windows could not create one or more Voice Client desktop shortcuts.";
@@ -698,7 +699,8 @@ bool revert_client_installation(const std::wstring& root, std::wstring& error) {
 	const std::vector<std::wstring> desktops = desktop_directories();
 	for (const auto& desktop : desktops) {
 		for (const wchar_t* name : {L"UT4 Voice Account Setup.lnk", L"UT4 Voice Client.lnk", L"UT4 Friends.lnk", L"UT4 Voice Friends.lnk",
-			L"UT4 Voice Client Uninstaller.lnk", L"UT4 Voice Host.lnk", L"Unreal Tournament 4 with Voice.lnk"}) {
+			L"UT4 Voice Client Uninstaller.lnk", L"UT4 Voice Host.lnk", L"Unreal Tournament 4 with Voice.lnk",
+			L"UT4 Community Convergence Launcher.lnk", L"UT4 Convergence Account Setup.lnk", L"UT4 Convergence Friends.lnk", L"UT4 Convergence Uninstaller.lnk"}) {
 			if (!delete_file_if_present(desktop + L"\\" + name)) cleaned = false;
 		}
 	}
@@ -867,10 +869,10 @@ void install(HWND window) {
 	set_status(L"Installation complete.");
 	EnableWindow(g_install_button, FALSE);
 	const int choice = MessageBoxW(window,
-		L"UT4 Voice Client was installed successfully.\n\nDo you want to run UT4 now?\n\n"
+		L"UT4 Community Convergence Launcher was installed successfully.\n\nDo you want to run UT4 now?\n\n"
 		L"Click Yes to open the account login screen. UT4 will start after login succeeds.\n\n"
 		L"Click No to close the installer. You can use the desktop shortcuts later.",
-		L"UT4 Voice Client", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON1);
+		L"UT4 Community Convergence Launcher", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON1);
 	if (choice == IDYES) {
 		launch_account_setup(window);
 	} else {
@@ -921,7 +923,7 @@ bool run_account_setup_and_wait(std::wstring& error) {
 		return false;
 	}
 	if (exit_code != 0 || !has_saved_voice_account()) {
-		error = L"The update was installed, but voice account setup was not completed. Use the 'UT4 Voice Account Setup' desktop shortcut to try again.";
+		error = L"The update was installed, but voice account setup was not completed. Use the 'UT4 Convergence Account Setup' desktop shortcut to try again.";
 		return false;
 	}
 	return true;
@@ -976,7 +978,7 @@ void poll_account_setup(HWND window) {
 	g_login_process = nullptr;
 	if (exit_code != 0) {
 		set_status(L"Account setup failed. Correct the error shown in the login window and try again.");
-		show_error(window, L"The UT4 account was not added. Account setup reported an error. Review the login window, then use the 'UT4 Voice Account Setup' desktop shortcut to retry.");
+		show_error(window, L"The UT4 account was not added. Account setup reported an error. Review the login window, then use the 'UT4 Convergence Account Setup' desktop shortcut to retry.");
 		return;
 	}
 	if (!account_credentials_verified()) {
@@ -988,7 +990,7 @@ void poll_account_setup(HWND window) {
 	std::wstring error;
 	if (!start_game_process(error)) {
 		set_status(L"Account setup succeeded, but UT4 could not be started.");
-		show_error(window, (error + L"\n\nUse the 'UT4 Voice Client' desktop shortcut to start the game.").c_str());
+		show_error(window, (error + L"\n\nUse the 'UT4 Community Convergence Launcher' desktop shortcut to start the game.").c_str());
 		return;
 	}
 	DestroyWindow(window);
@@ -1013,10 +1015,10 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 			20, 18, 64, 64, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIconStatic)), GetModuleHandleW(nullptr), nullptr);
 		HWND icon_control = GetDlgItem(window, kIconStatic);
 		if (icon_control) SendMessageW(icon_control, STM_SETICON, reinterpret_cast<WPARAM>(g_ut4_icon), 0);
-		HWND title = add_control(L"STATIC", L"UT4 Voice Client", WS_CHILD | WS_VISIBLE,
+		HWND title = add_control(L"STATIC", L"UT4 Community Convergence", WS_CHILD | WS_VISIBLE,
 			100, 22, 400, 40, window, 0);
 		SendMessageW(title, WM_SETFONT, reinterpret_cast<WPARAM>(g_title_font), TRUE);
-		add_control(L"STATIC", L"Automatic voice chat account setup", WS_CHILD | WS_VISIBLE,
+		add_control(L"STATIC", L"Launcher 1.0 - unofficial community software", WS_CHILD | WS_VISIBLE,
 			103, 62, 400, 24, window, 0);
 		add_control(L"STATIC", L"Disclaimer and important information", WS_CHILD | WS_VISIBLE,
 			24, 100, 480, 24, window, 0);
@@ -1101,7 +1103,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
 	if (!is_running_as_administrator()) {
 		if (!relaunch_as_administrator()) {
 			MessageBoxW(nullptr, L"Administrator permission is required to install files into the UT4 folder.",
-				L"UT4 Voice Client Installer", MB_OK | MB_ICONERROR);
+				L"UT4 Community Convergence Launcher Installer", MB_OK | MB_ICONERROR);
 			return 1;
 		}
 		return 0;
@@ -1112,17 +1114,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
 	CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 	std::wstring user_error;
 	if (!initialize_interactive_user(user_error)) {
-		MessageBoxW(nullptr, user_error.c_str(), L"UT4 Voice Client Installer", MB_OK | MB_ICONERROR);
+		MessageBoxW(nullptr, user_error.c_str(), L"UT4 Community Convergence Launcher Installer", MB_OK | MB_ICONERROR);
 		CoUninitialize();
 		return 1;
 	}
 
 	if (uninstall_mode) {
 		const int choice = MessageBoxW(nullptr,
-			L"Are you sure you want to uninstall the UT4 Voice Client?\n\n"
-			L"This restores UT4's factory game files, removes saved voice credentials and client shortcuts, and leaves the standard UT4 game shortcut available.\n\n"
-			L"IMPORTANT: Factory UT4 leaves dead Epic background processes running constantly. These processes can slow down performance and cause lag after the Voice Client is uninstalled.",
-			L"Uninstall UT4 Voice Client", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+			L"Are you sure you want to uninstall UT4 Community Convergence Launcher?\n\n"
+			L"This restores UT4's factory game files, removes saved voice credentials and launcher shortcuts, and leaves the standard UT4 game shortcut available.",
+			L"Uninstall UT4 Community Convergence Launcher", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
 		if (choice != IDYES) {
 			CloseHandle(g_interactive_user_token);
 			CoUninitialize();
@@ -1150,7 +1151,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
 			const std::wstring uninstaller = g_user_local_app_data + L"\\UT4VoiceClient\\UT4VoiceClient-Uninstaller.exe";
 			MoveFileExW(uninstaller.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
 		}
-		if (!removed) show_error(nullptr, error.empty() ? L"UT4 Voice Client was not uninstalled." : error.c_str());
+		if (!removed) show_error(nullptr, error.empty() ? L"UT4 Community Convergence Launcher was not uninstalled." : error.c_str());
 		CloseHandle(g_interactive_user_token);
 		CoUninitialize();
 		return removed ? 0 : 1;
@@ -1162,10 +1163,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
 		const std::wstring root = arguments[2];
 		int result = 1;
 		const int choice = MessageBoxW(nullptr,
-			L"A new version of the UT4 Voice Client is available.\n\n"
+			L"A new version of UT4 Community Convergence Launcher is available.\n\n"
 			L"Click OK to install the update now.\n\n"
-			L"Click Cancel to skip the update. UT4 will be restored to its factory settings, the Voice Client shortcuts will be removed, and a standard Unreal Tournament 4 desktop shortcut will remain. Factory UT4 also leaves behind dead Epic background processes that keep running in the background and can cause lag and poor performance.",
-			L"UT4 Voice Client - Update Required", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON1);
+			L"Click Cancel to skip the update. UT4 will be restored to its factory settings, the launcher shortcuts will be removed, and a standard Unreal Tournament 4 desktop shortcut will remain.",
+			L"UT4 Community Convergence Launcher - Update Required", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON1);
 		if (choice == IDCANCEL) {
 			std::wstring revert_error;
 			if (revert_client_installation(root, revert_error)) {
@@ -1221,7 +1222,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
 	RegisterClassW(&window_class);
 
 	HWND window = CreateWindowExW(WS_EX_APPWINDOW, window_class.lpszClassName,
-		L"UT4 Voice Client Installer", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+		L"UT4 Community Convergence Launcher Installer", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
 		CW_USEDEFAULT, CW_USEDEFAULT, 550, 505, nullptr, nullptr, instance, nullptr);
 	if (!window) {
 		CloseHandle(g_interactive_user_token);

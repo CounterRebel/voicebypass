@@ -78,6 +78,86 @@ void test_session_lifetime() {
 		"the same session remains alive in the menu and joins the next match");
 	if (!ok && !error.empty()) std::fprintf(stderr, "session lifetime test: %s\n", error.c_str());
 }
+
+void test_authenticated_presence() {
+	secure::Key transport_key = test_key();
+	secure::Key signing_key = test_key(19);
+	auto encode_key = [](const secure::Key& key) {
+		static constexpr char digits[] = "0123456789abcdef";
+		std::string text;
+		text.reserve(key.size() * 2);
+		for (std::uint8_t byte : key) {
+			text.push_back(digits[byte >> 4]);
+			text.push_back(digits[byte & 0x0F]);
+		}
+		return text;
+	};
+	SetEnvironmentVariableA("VIVOX_RELAY_KEY", encode_key(transport_key).c_str());
+	SetEnvironmentVariableA("VIVOX_TICKET_KEY", encode_key(signing_key).c_str());
+	SetEnvironmentVariableA("VIVOX_BAN_LIST", "");
+	std::string error;
+	Server server;
+	bool ok = server.start(0, error);
+	Client requester;
+	Client friend_client;
+	Ticket requester_ticket;
+	requester_ticket.account_id.fill(1);
+	requester_ticket.expires_at_unix = unix_time_now() + 60;
+	Ticket friend_ticket;
+	friend_ticket.account_id.fill(2);
+	friend_ticket.expires_at_unix = unix_time_now() + 60;
+	std::vector<std::uint8_t> requester_bytes;
+	std::vector<std::uint8_t> friend_bytes;
+	ok = ok && issue_ticket(signing_key, requester_ticket, requester_bytes, error) &&
+		issue_ticket(signing_key, friend_ticket, friend_bytes, error) &&
+		requester.connect("127.0.0.1", server.port(), transport_key, error) &&
+		friend_client.connect("127.0.0.1", server.port(), transport_key, error);
+	auto pump = [&] {
+		return server.tick(1, error) && requester.tick(1, error) && friend_client.tick(1, error);
+	};
+	for (int i = 0; ok && i < 2000 &&
+		(requester.state() != Client::State::connected || friend_client.state() != Client::State::connected); ++i)
+		ok = pump();
+	ok = ok && requester.state() == Client::State::connected && friend_client.state() == Client::State::connected &&
+		requester.enqueue(Frame{p::auth_ticket, requester_bytes}, error) &&
+		friend_client.enqueue(Frame{p::auth_ticket, friend_bytes}, error);
+	bool requester_authenticated = false;
+	bool friend_authenticated = false;
+	for (int i = 0; ok && i < 2000 && (!requester_authenticated || !friend_authenticated); ++i) {
+		ok = pump();
+		Frame response;
+		while (ok && requester.pop(response))
+			requester_authenticated = response.type == p::reply && response.payload ==
+				std::vector<std::uint8_t>{p::auth_ticket, static_cast<std::uint8_t>(p::Status::ok)};
+		while (ok && friend_client.pop(response))
+			friend_authenticated = response.type == p::reply && response.payload ==
+				std::vector<std::uint8_t>{p::auth_ticket, static_cast<std::uint8_t>(p::Status::ok)};
+	}
+	AccountId offline_account{};
+	offline_account.fill(3);
+	Frame query{p::presence_query, {}};
+	for (const AccountId& account : {requester_ticket.account_id, friend_ticket.account_id, offline_account})
+		query.payload.insert(query.payload.end(), account.begin(), account.end());
+	ok = ok && requester_authenticated && friend_authenticated && requester.enqueue(query, error);
+	Frame presence;
+	bool received = false;
+	for (int i = 0; ok && i < 2000 && !received; ++i) {
+		ok = pump();
+		while (ok && requester.pop(presence)) received = true;
+	}
+	std::vector<std::uint8_t> expected;
+	for (const AccountId& account : {requester_ticket.account_id, friend_ticket.account_id})
+		expected.insert(expected.end(), account.begin(), account.end());
+	check(ok && received && presence.type == p::presence_result && presence.payload == expected,
+		"encrypted authenticated presence queries report online accounts independently of match rooms");
+	if (!ok && !error.empty()) std::fprintf(stderr, "authenticated presence test: %s\n", error.c_str());
+	requester.close();
+	friend_client.close();
+	server.close();
+	SetEnvironmentVariableA("VIVOX_RELAY_KEY", nullptr);
+	SetEnvironmentVariableA("VIVOX_TICKET_KEY", nullptr);
+	SetEnvironmentVariableA("VIVOX_BAN_LIST", nullptr);
+}
 }
 
 int main() {
@@ -159,6 +239,7 @@ int main() {
 	wrong.close();
 	server.close();
 	test_session_lifetime();
+	test_authenticated_presence();
 	if (failures && !error.empty()) std::fprintf(stderr, "last error: %s\n", error.c_str());
 	return failures ? 1 : 0;
 }

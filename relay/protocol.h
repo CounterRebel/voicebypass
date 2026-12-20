@@ -4,6 +4,7 @@
 #include "framing.h"
 #include "ticket.h"
 #include "ban_list.h"
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -24,12 +25,15 @@ constexpr std::uint8_t set_color = 4;
 constexpr std::uint8_t set_name = 5;
 constexpr std::uint8_t auth_ticket = 6;
 constexpr std::uint8_t heartbeat = 7;
+constexpr std::uint8_t presence_query = 8;
 constexpr std::uint8_t reply = 0x80;
 constexpr std::uint8_t audio_delivery = 0x81;
 constexpr std::uint8_t sender_departed = 0x82;
+constexpr std::uint8_t presence_result = 0x83;
 constexpr std::uint8_t color_unknown = 0xFF;
 constexpr std::size_t sender_id_size = 8;
 constexpr std::size_t max_audio_length = Routing::max_payload_length - sender_id_size;
+constexpr std::size_t max_presence_accounts = Routing::max_payload_length / Ticket::account_id_size;
 
 enum class Status : std::uint8_t {
 	ok = 0,
@@ -57,9 +61,8 @@ public:
 	Processor() = default;
 
 	// Enables per-account ticket authentication (relay/ticket.h): every client
-	// must send a valid auth_ticket frame before join/leave/audio/set_color/
-	// set_name are accepted. Default-constructed Processor keeps the old,
-	// unauthenticated behavior unchanged so existing tests/usages are unaffected.
+	// must send a valid auth_ticket frame before account-scoped commands such as
+	// presence_query are accepted. Default construction retains legacy behavior.
 	explicit Processor(const secure::Key& ticket_key,
 		std::function<std::uint64_t()> clock = &unix_time_now, BanList bans = {})
 		: ticket_key_(ticket_key), clock_(std::move(clock)), auth_required_(true), bans_(std::move(bans)) {}
@@ -86,6 +89,29 @@ public:
 			return acknowledge(client, frame.type, Status::unauthenticated);
 		if (frame.type == heartbeat)
 			return acknowledge(client, frame.type, frame.payload.empty() ? Status::ok : Status::invalid_payload);
+		if (frame.type == presence_query) {
+			if (!auth_required_) return acknowledge(client, frame.type, Status::unknown_command);
+			if (frame.payload.empty() || frame.payload.size() % Ticket::account_id_size != 0 ||
+				frame.payload.size() / Ticket::account_id_size > max_presence_accounts)
+				return acknowledge(client, frame.type, Status::invalid_payload);
+			std::vector<AccountId> requested;
+			requested.reserve(frame.payload.size() / Ticket::account_id_size);
+			for (std::size_t offset = 0; offset < frame.payload.size(); offset += Ticket::account_id_size) {
+				AccountId account{};
+				std::copy_n(frame.payload.begin() + offset, account.size(), account.begin());
+				if (std::find(requested.begin(), requested.end(), account) != requested.end())
+					return acknowledge(client, frame.type, Status::invalid_payload);
+				requested.push_back(account);
+			}
+			Frame response{presence_result, {}};
+			response.payload.reserve(requested.size() * Ticket::account_id_size);
+			for (const AccountId& account : requested) {
+				const bool online = std::any_of(authenticated_.begin(), authenticated_.end(),
+					[&account](const auto& entry) { return entry.second == account; });
+				if (online) response.payload.insert(response.payload.end(), account.begin(), account.end());
+			}
+			return {Status::ok, {{client, std::move(response)}}};
+		}
 		if (frame.type == join) {
 			if (frame.payload.empty() || frame.payload.size() > Routing::max_channel_length)
 				return acknowledge(client, frame.type, Status::invalid_channel);
