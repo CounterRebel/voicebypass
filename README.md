@@ -1,10 +1,12 @@
-# UT4 Community Convergence Launcher
+# UT4 Convergence Voice Addon
 
-UT4 Community Convergence Launcher is an unofficial community launcher and
-voice-chat replacement for Unreal Tournament 4. It is not affiliated with or
-endorsed by Epic Games, Unreal Tournament, or Vivox. UT4 still loads the normal
-Vivox plugin interface, but the replacement SDK DLL routes voice through our own
-relay instead of the discontinued Vivox service.
+This repository contains the Convergence voice replacement addon for Unreal
+Tournament 4. It is linked to the [UT4 Community Launcher](https://github.com/CounterRebel/netcodeplus-launcher),
+which provides the optional Add-ons install, account-login, and launch
+integration; this repository is **not** the community launcher itself. It is
+not affiliated with or endorsed by Epic Games, Unreal Tournament, or Vivox.
+UT4 still loads the normal Vivox plugin interface, but the replacement SDK DLL
+routes voice through our own relay instead of the discontinued Vivox service.
 
 ## Current status
 
