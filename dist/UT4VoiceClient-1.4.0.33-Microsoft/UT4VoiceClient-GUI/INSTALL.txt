@@ -1,0 +1,57 @@
+UT4 VOICE CLIENT - GUI INSTALLER
+
+This package installs account setup, the updated real-audio Vivox SDK and
+mic-overlay DLL. Close UT4 first. The VPS must use UT4VoiceServer-Automatic.
+No relay key or server address is entered by players; successful HTTPS
+account enrollment saves the transport credential and ticket using DPAPI.
+
+1. Extract the complete UT4VoiceClient-GUI folder.
+2. Double-click UT4VoiceClient-GUI-Installer.exe. Windows automatically shows
+   the normal administrator permission prompt; approve it with administrator
+   credentials. Per-user files, settings, account setup, and DPAPI credentials
+   remain tied to the signed-in desktop user even if another administrator
+   approves the prompt.
+3. Read the disclaimer in the installer and tick the agreement box.
+4. Click Install. The default UT4 installation folder is detected automatically.
+   If UT4 is installed elsewhere, choose the folder that directly contains both
+   Engine and UnrealTournament. After installation, choose Yes to open account
+   setup and start UT4, or No to close the installer. Use the desktop "UT4 Voice
+   Account Setup" shortcut to set up or change accounts later.
+5. If you choose Yes, enter the player's UT4 username and password in the masked console window.
+   Usernames may contain spaces and letters from any language; account input is
+   read as Unicode and transmitted as UTF-8 without changing those characters.
+   If the master service rejects the credentials, the player gets up to three
+   attempts to correct the username or password. The installer itself never
+   handles the password. voice_login.exe protects the credentials with
+   Windows DPAPI for this Windows user, then uses a one-time exchange code to
+   obtain the voice ticket from this project's own ticket service.
+6. After account setup succeeds and the credentials are verified, the installer
+   starts UT4 and closes. If setup fails, use the desktop "UT4 Voice Account
+   Setup" shortcut to retry.
+7. Later, start the game with the "UT4 Voice Client" desktop shortcut. Before
+   every launch it silently signs in, renews the voice ticket and relay
+   credential, then creates a separate fresh one-time game login. The password
+   does not need to be entered again when the six-hour voice ticket expires.
+   If renewal fails, UT4 is not launched. Use the "UT4 Voice Account Setup"
+   shortcut to replace missing or outdated saved credentials.
+8. The same shortcut checks the latest stable GitHub release before starting
+   UT4. New signed client releases install automatically; approve Windows'
+   administrator prompt when game DLLs need updating. If no saved account is
+   present after an update, account setup opens automatically. Account
+   credentials are preserved. Updates are never applied while UT4 is running.
+   An unavailable update service displays a warning and lets you start the
+   installed version.
+9. Use the "UT4 Voice Client Uninstaller" desktop shortcut to remove the client.
+   It always asks for confirmation before restoring factory UT4 files, deleting
+   saved credentials, and removing Voice Client shortcuts.
+
+In deathmatch, voice and speaking indicators are shared with players in the
+same match. Team modes remain team-scoped. Push-to-talk and player mute still
+apply.
+
+The installer extracts the UT4 game icon from the local UT4 executable when
+available. It is unofficial community software and is not affiliated with or
+endorsed by Epic Games, Unreal Tournament, or Vivox.
+
+Only install this package if you trust this software and its operator. Review
+the disclaimer shown in the GUI before accepting.

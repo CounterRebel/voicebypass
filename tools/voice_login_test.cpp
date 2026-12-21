@@ -86,6 +86,31 @@ int main() {
 	check(save_login_credentials("test-user", "test-password", error), "synthetic login credentials are saved with DPAPI");
 	std::vector<std::uint8_t> old_ticket(voice_relay::Ticket::encoded_size, 0);
 	check(voice_relay::TicketStore::save(old_ticket, error), "expired ticket fixture is cached");
+	std::wstring config_path;
+	stub_sdk::ConnectionConfig endpoint;
+	check(stub_sdk::connection_config_path(config_path, error) &&
+		_putenv_s("VIVOX_RELAY_HOST", "relay.example.org") == 0 && _putenv_s("VIVOX_RELAY_PORT", "12345") == 0 &&
+		ensure_relay_config(error) && resolve_presence_relay(endpoint, error) &&
+		endpoint.host == "relay.example.org" && endpoint.port == 12345,
+		"configuration migrates legacy per-user relay settings");
+	check(_putenv_s("VIVOX_RELAY_HOST", "other.example.org") == 0 && ensure_relay_config(error) &&
+		resolve_presence_relay(endpoint, error) && endpoint.host == "relay.example.org" && endpoint.port == 12345,
+		"existing configuration is preserved over later environment changes");
+	check(WritePrivateProfileStringW(L"Connection", L"relay_port", L"invalid", config_path.c_str()) &&
+		!ensure_relay_config(error) && !resolve_presence_relay(endpoint, error),
+		"initialization and presence reject malformed configuration");
+	check(DeleteFileW(config_path.c_str()) != FALSE, "presence configuration fixture is removed");
+	check(_putenv_s("VIVOX_RELAY_HOST", "bad host") == 0 && !ensure_relay_config(error) &&
+		GetFileAttributesW(config_path.c_str()) == INVALID_FILE_ATTRIBUTES,
+		"invalid legacy host does not create configuration");
+	check(_putenv_s("VIVOX_RELAY_HOST", "") == 0 && _putenv_s("VIVOX_RELAY_PORT", "70000") == 0 &&
+		!ensure_relay_config(error) && GetFileAttributesW(config_path.c_str()) == INVALID_FILE_ATTRIBUTES,
+		"invalid legacy port does not create configuration");
+	check(_putenv_s("VIVOX_RELAY_PORT", "") == 0 && ensure_relay_config(error) &&
+		resolve_presence_relay(endpoint, error) && endpoint.host == "45.66.136.15" && endpoint.port == 52020,
+		"missing legacy settings use the deployed relay endpoint");
+	check(DeleteFileW(config_path.c_str()) != FALSE, "default configuration fixture is removed");
+	error.clear();
 	expected_ticket.assign(voice_relay::Ticket::encoded_size, '\x11');
 	enrollment_response = "{\"ticket\":\"" + std::string(voice_relay::Ticket::encoded_size * 2, '1') +
 		"\",\"relay_key\":\"" + std::string(64, '2') + "\"}";

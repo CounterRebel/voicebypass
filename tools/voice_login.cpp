@@ -44,6 +44,7 @@
 #include "../relay/ticket.h"
 #include "../relay/client.h"
 #include "../relay/protocol.h"
+#include "../stub_sdk/connection_config.h"
 #include <windows.h>
 #include <winhttp.h>
 #include <algorithm>
@@ -96,6 +97,75 @@ bool parse_account_id(const std::wstring& text, voice_relay::AccountId& account)
 	return true;
 }
 
+bool resolve_presence_relay(stub_sdk::ConnectionConfig& config, std::string& error) {
+	config.host = env_or("VIVOX_RELAY_HOST", "45.66.136.15");
+	config.port = env_port_or("VIVOX_RELAY_PORT", 52020);
+	std::wstring path;
+	return stub_sdk::connection_config_path(path, error) &&
+		stub_sdk::read_connection_config(path, config, error);
+}
+
+bool ensure_relay_config(std::string& error) {
+	std::wstring path;
+	if (!stub_sdk::connection_config_path(path, error)) return false;
+	const std::wstring directory = path.substr(0, path.find_last_of(L"\\/"));
+	if (!CreateDirectoryW(directory.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) {
+		error = "could not create the per-user voice configuration directory";
+		return false;
+	}
+	DWORD attributes = GetFileAttributesW(path.c_str());
+	if (attributes != INVALID_FILE_ATTRIBUTES) {
+		stub_sdk::ConnectionConfig existing;
+		return stub_sdk::read_connection_config(path, existing, error);
+	}
+	if (GetLastError() != ERROR_FILE_NOT_FOUND) {
+		error = "could not inspect the per-user voice configuration";
+		return false;
+	}
+	const std::string host = env_or("VIVOX_RELAY_HOST", "45.66.136.15");
+	if (host.empty() || host.size() >= 255 || !std::all_of(host.begin(), host.end(), [](unsigned char c) {
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') || c == '.' || c == '-';
+	})) {
+		error = "invalid legacy relay host; correct VIVOX_RELAY_HOST before installing";
+		return false;
+	}
+	const std::string port = env_or("VIVOX_RELAY_PORT", "52020");
+	char* end = nullptr;
+	unsigned long number = std::strtoul(port.c_str(), &end, 10);
+	if (port.empty() || port.size() >= 15 || !std::all_of(port.begin(), port.end(), [](unsigned char c) { return c >= '0' && c <= '9'; }) ||
+		end == port.c_str() || *end != '\0' || number == 0 || number > 65535) {
+		error = "invalid legacy relay port; correct VIVOX_RELAY_PORT before installing";
+		return false;
+	}
+	wchar_t temporary[MAX_PATH]{};
+	if (!GetTempFileNameW(directory.c_str(), L"vbc", 0, temporary)) {
+		error = "could not stage the per-user voice configuration";
+		return false;
+	}
+	const std::string contents = "[Connection]\r\nrelay_host=" + host + "\r\nrelay_port=" + port + "\r\n";
+	HANDLE file = CreateFileW(temporary, GENERIC_WRITE, 0, nullptr, TRUNCATE_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	DWORD written = 0;
+	bool saved = file != INVALID_HANDLE_VALUE && WriteFile(file, contents.data(), static_cast<DWORD>(contents.size()), &written, nullptr) &&
+		written == contents.size() && FlushFileBuffers(file);
+	if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+	if (!saved) {
+		DeleteFileW(temporary);
+		error = "could not write the per-user voice configuration";
+		return false;
+	}
+	if (!MoveFileExW(temporary, path.c_str(), MOVEFILE_WRITE_THROUGH)) {
+		DWORD code = GetLastError();
+		DeleteFileW(temporary);
+		if (code != ERROR_ALREADY_EXISTS && code != ERROR_FILE_EXISTS) {
+			error = "could not publish the per-user voice configuration";
+			return false;
+		}
+	}
+	stub_sdk::ConnectionConfig config;
+	return stub_sdk::read_connection_config(path, config, error);
+}
+
 bool query_relay_presence(const std::wstring& account_list, std::vector<std::string>& online_ids, std::string& error) {
 	using namespace voice_relay;
 	std::vector<AccountId> accounts;
@@ -129,9 +199,13 @@ bool query_relay_presence(const std::wstring& account_list, std::vector<std::str
 		return false;
 	}
 	Client client;
-	const std::string host = env_or("VIVOX_RELAY_HOST", "45.66.136.15");
-	const unsigned short port = env_port_or("VIVOX_RELAY_PORT", 52020);
-	bool ok = client.connect(host, port, key, error);
+	stub_sdk::ConnectionConfig endpoint;
+	if (!resolve_presence_relay(endpoint, error)) {
+		SecureZeroMemory(ticket.data(), ticket.size());
+		SecureZeroMemory(key.data(), key.size());
+		return false;
+	}
+	bool ok = client.connect(endpoint.host, endpoint.port, key, error);
 	SecureZeroMemory(key.data(), key.size());
 	if (!ok) { SecureZeroMemory(ticket.data(), ticket.size()); return false; }
 	ULONGLONG deadline = GetTickCount64() + 15000;
@@ -859,23 +933,23 @@ int run() {
 	return 0;
 }
 
-int launch_with_updates(const std::wstring& game_path) {
+int launch_voice_client(const std::wstring& game_path) {
 	const std::string script = client_data_path("Start-UT4Voice.ps1");
 	if (script.empty() || GetFileAttributesA(script.c_str()) == INVALID_FILE_ATTRIBUTES ||
 		game_path.find(L'"') != std::wstring::npos) {
-		MessageBoxW(nullptr, L"The automatic updater is missing or the game path is invalid. Reinstall the complete UT4 Community Convergence Launcher package.",
+		MessageBoxW(nullptr, L"The launch script is missing or the game path is invalid. Reinstall the complete UT4 Community Convergence Launcher package.",
 			L"UT4 Community Convergence Launcher", MB_OK | MB_ICONERROR);
 		return 1;
 	}
 	std::wstring command = L"powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" +
-		widen(script) + L"\" -GamePath \"" + game_path + L"\" -WaitForProcess " + std::to_wstring(GetCurrentProcessId());
+		widen(script) + L"\" -GamePath \"" + game_path + L"\"";
 	std::vector<wchar_t> arguments(command.begin(), command.end());
 	arguments.push_back(L'\0');
 	STARTUPINFOW startup{sizeof(startup)};
 	PROCESS_INFORMATION process{};
 	if (!CreateProcessW(nullptr, arguments.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
 		nullptr, nullptr, &startup, &process)) {
-		MessageBoxW(nullptr, L"Windows could not start the automatic updater. UT4 was not launched.",
+		MessageBoxW(nullptr, L"Windows could not start the voice launcher. UT4 was not launched.",
 			L"UT4 Community Convergence Launcher", MB_OK | MB_ICONERROR);
 		return 1;
 	}
@@ -887,7 +961,15 @@ int launch_with_updates(const std::wstring& game_path) {
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-	if (argc == 3 && std::wstring(argv[1]) == L"--launch-game") return launch_with_updates(argv[2]);
+	if (argc == 2 && std::wstring(argv[1]) == L"--init-config") {
+		std::string error;
+		if (!ensure_relay_config(error)) {
+			std::fprintf(stderr, "voice_login: %s\n", error.c_str());
+			return 1;
+		}
+		return 0;
+	}
+	if (argc == 3 && std::wstring(argv[1]) == L"--launch-game") return launch_voice_client(argv[2]);
 	if (argc == 3 && std::wstring(argv[1]) == L"--launch-game-ready") return launch_game(argv[2]);
 	if (argc == 3 && std::wstring(argv[1]) == L"--query-presence") {
 		std::vector<std::string> online_ids;

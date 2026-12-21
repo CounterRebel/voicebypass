@@ -178,49 +178,40 @@ Build and sign a client release with an increasing four-part package version:
 
     powershell -File tools\Build-VoiceClient.ps1 -Version 2026.12.14.1
 
-The publisher signing certificate/private key must be available in the user's
-certificate store. The build reuses the already built voice DLLs in
- dist\UT4VoiceClient-GUI; rebuild those first if their sources changed.
-Publish dist\UT4VoiceClient-GUI.zip as the normal full installer package and
- dist\UT4VoiceClient-update.zip (keep this exact asset name) on the same stable
-release in CounterRebel/voicebypass-installer. The full package includes the
-signed UT4VoiceClient-Uninstaller.exe. For compatibility with older launchers,
-the update package carries the same signed executable as its installer; update
-mode copies those verified bytes to UT4VoiceClient-Uninstaller.exe. Full installs
-and updates create the "UT4 Voice Client Uninstaller" desktop shortcut. The
-uninstaller always requires confirmation before restoring factory game files,
-removing saved client data, and deleting Voice Client shortcuts from both the
-active redirected Desktop and legacy default Desktop locations. Shortcut changes
-notify Windows Explorer immediately, so the Desktop does not require a manual
-refresh. Drafts/prereleases are excluded. Do not overwrite a package version;
-increase it for every new payload.
-The updater checks on each launch, validates the detached CMS publisher
-signature and SHA-256 hashes, refuses downgrades, and invokes the installer
-in --update mode. The elevated installer independently verifies the same
-signature and hashes, shows the required-update confirmation before changing
-files (including when an older launcher invokes it), and rolls back
-replacements on failure. After a fresh install, choose whether to open account
-setup and run UT4 now or close the installer. If no saved voice account exists
-after an update, account setup opens automatically. The account-setup desktop
-shortcut is retained for setup or changing accounts later. Every
-Voice Client launch must also complete a fresh UT4 master-server login and
+Use -OutputDirectory <directory> to build into a separate folder without
+overwriting the existing dist package. The publisher signing certificate/private
+key must be available in the user's certificate store. The build compiles both voice DLLs from source before it
+signs the full package. The first SDK configure downloads the pinned Opus source.
+Publish dist\UT4VoiceClient-GUI.zip as the full installer package. The ZIP is
+built from an explicit file list; extra files in the staging directory are not
+included or deleted. Do not distribute that directory without checking it.
+The current build no longer produces an update ZIP, and the current launch script does not
+check for updates. Older distributed packages still contain the original updater;
+removing it from source does not change those installations. The installer
+verifies the package's detached CMS signature and file hashes before installing.
+The signed full package includes UT4VoiceClient-Uninstaller.exe. Its uninstaller
+requires confirmation before restoring game files and removing client data and
+shortcuts. The current standalone installer still requires administrator access.
+It initializes %LOCALAPPDATA%\UT4VoiceRelay\connection.ini as the signed-in user,
+preserves an existing file and legacy relay endpoint overrides, and does not
+write persistent environment variables. Ticket-service endpoint overrides remain
+available as inherited VIVOX_TICKET_HOST and VIVOX_TICKET_PORT variables.
+After installation, choose whether to open account setup and run UT4 now or
+close the installer. The account-setup desktop shortcut remains available for
+setup or changing accounts later. Every Voice Client launch must also complete a fresh UT4 master-server login and
 voice-ticket renewal; if the master server cannot be reached or rejects the
 saved account, UT4 is not launched. While that launched UT4 process remains
 running, voice_login.exe stays resident and renews the cached voice ticket and
 transport credential every VIVOX_TICKET_RENEWAL_MINUTES (default 120 minutes,
 inside the default 6-hour ticket TTL). This keeps reconnect credentials valid
-during long sessions; it does not install client updates mid-game or replace
-the identity of an already-connected relay session. No machine-wide
-certificate trust is added. Only bundled program files are updated; saved
-accounts and server settings are preserved. Windows can still require UAC.
-Existing installations need this updater-capable package installed once. No
-update is installed mid-game.
+during long sessions; it does not replace the identity of an already-connected
+relay session. No machine-wide certificate trust is added.
 
 Regression tests (offline, temporary files only):
 
     cl /nologo /EHsc /std:c++17 tools\voice_login_test.cpp /Fe:build\voice_login_test.exe
     build\voice_login_test.exe
-    powershell -File tools\Test-ClientUpdate.ps1
+    powershell -ExecutionPolicy Bypass -File tools\Test-VoiceLaunch.ps1
     cl /nologo /EHsc /std:c++17 /DUNICODE /D_UNICODE tools\client_update_test.cpp /Fe:build\client_update_test.exe
     build\client_update_test.exe dist\UT4VoiceClient-GUI
 

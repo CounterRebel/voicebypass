@@ -19,6 +19,7 @@
 #include "relay_bridge.h"
 #if STUB_REAL_AUDIO
 #include "audio_bridge.h"
+#include "connection_config.h"
 #include "match_color.h"
 #include "match_room.h"
 #include "../mic_overlay_shared.h"
@@ -605,28 +606,21 @@ struct AudioBridgeLogHookInstaller {
 	}
 } g_audio_bridge_log_hook_installer;
 
-// Overridable so a real deployment can point at a relay_server.exe on a
-// different host/port; relay\server.cpp has no fixed default port of its
-// own (it asks Windows for an ephemeral one unless given an explicit value
-// on its command line), so this project picks one default for the two sides
-// to agree on without an out-of-band discovery mechanism.
-std::string resolveRelayHost() {
+bool resolveRelayConfig(stub_sdk::ConnectionConfig& config, std::string& error) {
+	std::wstring path;
+	if (!stub_sdk::connection_config_path(path, error)) return false;
 	char value[256]{};
 	DWORD length = GetEnvironmentVariableA("VIVOX_RELAY_HOST", value, sizeof(value));
-	if (length > 0 && length < sizeof(value)) return value;
-	return "127.0.0.1";
-}
-
-std::uint16_t resolveRelayPort() {
-	char value[16]{};
-	DWORD length = GetEnvironmentVariableA("VIVOX_RELAY_PORT", value, sizeof(value));
-	if (length > 0 && length < sizeof(value)) {
+	if (length > 0 && length < sizeof(value)) config.host = value;
+	char port[16]{};
+	length = GetEnvironmentVariableA("VIVOX_RELAY_PORT", port, sizeof(port));
+	if (length > 0 && length < sizeof(port)) {
 		char* end = nullptr;
-		unsigned long parsed = std::strtoul(value, &end, 10);
-		if (end != value && *end == '\0' && parsed > 0 && parsed <= 65535)
-			return static_cast<std::uint16_t>(parsed);
+		unsigned long parsed = std::strtoul(port, &end, 10);
+		if (end != port && *end == '\0' && parsed > 0 && parsed <= 65535)
+			config.port = static_cast<std::uint16_t>(parsed);
 	}
-	return 52020;
+	return stub_sdk::read_connection_config(path, config, error);
 }
 
 bool forceOpenMicEnabled() {
@@ -1718,6 +1712,13 @@ int vx_initialize3(const void* config, std::size_t size) {
 		return 0x3F0;
 	}
 #if STUB_REAL_AUDIO
+	stub_sdk::ConnectionConfig relay_config;
+	std::string relay_error;
+	if (!resolveRelayConfig(relay_config, relay_error)) {
+		OutputDebugStringA(("voice configuration error: " + relay_error + "\n").c_str());
+		stubTracef("voice configuration error: %s", relay_error.c_str());
+		return 0x3F0;
+	}
 	std::lock_guard<Win32Lock> audio_guard(g_audio_lifecycle_lock);
 #endif
 	std::unique_lock<Win32Lock> guard(g_lock);
@@ -1739,7 +1740,7 @@ int vx_initialize3(const void* config, std::size_t size) {
 		static_cast<unsigned long long>(g_generation));
 	guard.unlock();
 #if STUB_REAL_AUDIO
-	g_audio_bridge.start_tracking(resolveRelayHost(), resolveRelayPort());
+	g_audio_bridge.start_tracking(relay_config.host, relay_config.port);
 #endif
 	return 0;
 }

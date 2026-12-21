@@ -1,0 +1,42 @@
+UT4 COMMUNITY CONVERGENCE LAUNCHER - INSTALLER
+
+This package installs account setup, the real-audio Vivox-compatible SDK and
+mic-overlay DLL. Close UT4 first. The relay operator must provide the matching
+ticket service and relay. Account enrollment stores the ticket and transport
+credential using Windows DPAPI for the signed-in user.
+
+1. Extract the complete installer ZIP to a folder.
+2. Double-click UT4 Community Convergence Installer.exe. Keep all package files
+   together. This legacy standalone installer requires administrator permission
+   to replace game DLLs and maintain recovery files. Account setup and relay
+   configuration are performed for the signed-in desktop user.
+3. Read the disclaimer and tick the agreement box. Click Install. Select the
+   UT4 folder containing both Engine and UnrealTournament if it is not detected.
+4. Choose whether to open account setup and start UT4 now. Enter the player's
+   UT4 username and password when prompted. The installer does not handle the
+   password; voice_login.exe stores the account credentials with DPAPI for the
+   current user. Use the UT4 Convergence Account Setup desktop shortcut later
+   to retry or change accounts.
+5. Start UT4 using the UT4 Community Convergence Launcher desktop shortcut.
+   Before each launch, the helper renews the voice ticket and obtains a separate
+   game login code. If renewal fails, the game is not launched. The helper also
+   renews voice credentials periodically while the launched game remains open.
+6. Use the UT4 Convergence Uninstaller desktop shortcut to restore the saved game
+   files and remove client credentials and shortcuts. Confirmation is required.
+
+The current launcher does not check for or install client updates. Older
+installed packages may still contain their previous updater.
+
+The relay endpoint is stored in %LOCALAPPDATA%\UT4VoiceRelay\connection.ini.
+The installer preserves an existing file and, when creating it, uses existing
+VIVOX_RELAY_HOST and VIVOX_RELAY_PORT settings if present. It does not write
+persistent environment variables. Invalid configuration must be corrected
+before voice can connect.
+
+In deathmatch, voice and speaking indicators are shared with players in the
+same match. Team modes remain team-scoped. Push-to-talk and player mute still
+apply.
+
+This is unofficial community software, not affiliated with or endorsed by
+Epic Games, Unreal Tournament, or Vivox. Only install it if you trust the
+software and its operator. Review the installer disclaimer before accepting.

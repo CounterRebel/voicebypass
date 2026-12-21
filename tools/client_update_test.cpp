@@ -67,38 +67,9 @@ int wmain(int argc, wchar_t** argv) {
 	if (shortcut_lock != INVALID_HANDLE_VALUE) CloseHandle(shortcut_lock);
 	error.clear();
 	check(remove_legacy_client_shortcuts(fixture_desktops, error) && !fs::exists(locked_shortcut), "retry removes the unlocked old shortcut");
-	const fs::path root = scratch / L"Game";
 	g_user_local_app_data = (scratch / L"User").wstring();
 	const fs::path client = fs::path(g_user_local_app_data) / L"UT4VoiceClient";
-	const fs::path proxy = root / L"Engine\\Binaries\\Win64\\version.dll";
-	const fs::path sdk = root / L"UnrealTournament\\Plugins\\NotForLicensees\\Vivox\\Binaries\\Win64\\vivoxsdk_x64.dll";
-	std::vector<fs::path> targets{proxy, sdk, client / L"version.dll", client / L"vivoxsdk_x64.dll"};
-	for (const auto& name : {L"voice_login.exe", L"UT4VoiceClient-Uninstaller.exe", L"Start-UT4Voice.ps1", L"client-release.json", L"client-release.p7s"})
-		targets.push_back(client / name);
-	for (const auto& path : targets) write_old(path);
-	const fs::path username = client / L"username.bin";
-	const fs::path credential = client / L"password.bin";
-	write_old(credential);
-	check(!has_saved_voice_account(), "a partial saved account triggers account setup");
-	write_old(username);
-	check(has_saved_voice_account(), "nonempty username and password are recognized as a saved account");
-	write_text(username, "");
-	check(!has_saved_voice_account(), "an empty credential file triggers account setup");
-	write_old(username);
-
-	HANDLE locked = CreateFileW(sdk.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-	check(locked != INVALID_HANDLE_VALUE, "lock a disposable game DLL to simulate a running game");
-	check(!apply_client_update(root.wstring(), package.wstring(), error, false), "locked game DLL rejects the update");
-	if (locked != INVALID_HANDLE_VALUE) CloseHandle(locked);
-	for (const auto& path : targets) check(is_old(path), "failed update rolls back all previously replaced files");
-	check(is_old(credential), "failed update preserves account credentials");
-
-	error.clear();
-	check(apply_client_update(root.wstring(), package.wstring(), error, false), "update succeeds after the disposable DLL is unlocked");
-	for (const auto& path : targets) check(equal(path, package / path.filename()), "installed file exactly matches its signed payload");
-	check(equal(client / L"UT4VoiceClient-Uninstaller.exe", package / L"UT4VoiceClient-GUI-Installer.exe"),
-		"the compatible update payload installs its verified installer bytes as the uninstaller");
-	check(is_old(credential), "successful update preserves account credentials");
+	write_old(client / L"client-release.json");
 
 	const fs::path modified = scratch / L"ModifiedPackage";
 	fs::create_directory(modified);
@@ -108,10 +79,6 @@ int wmain(int argc, wchar_t** argv) {
 	std::ofstream(modified / L"voice_login.exe", std::ios::binary | std::ios::app) << "tampered";
 	error.clear();
 	check(!client_update::verify_package(modified.wstring(), error), "modified executable is rejected before elevated installation");
-	check(!apply_client_update(root.wstring(), modified.wstring(), error, false), "an invalid payload cannot be installed");
-	check(equal(proxy, package / L"version.dll"), "rejected payload leaves the installed DLL unchanged");
-	for (const auto& entry : fs::recursive_directory_iterator(root))
-		check(entry.path().filename().wstring().find(L".voice-update-") == std::wstring::npos, "transaction staging and backups are cleaned up");
 
 	const fs::path recovery_root = scratch / L"RecoveryTest";
 	const fs::path recovery_live = recovery_root / L"game.dll";

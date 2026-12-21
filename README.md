@@ -37,12 +37,9 @@ several critical usability fixes:
 - The client now renews both the game login and the voice relay ticket on
   every launch, fixing a bug where voice chat silently stopped working once
   the relay ticket expired (roughly every 6 hours).
-- The client installer package can now update itself automatically: it
-  checks for new signed releases on launch, verifies a code-signed manifest
-  and per-file hashes before installing, and rolls back cleanly if anything
-  fails. Saved account credentials are preserved across updates, and updates
-  never touch files while UT4 is running. See
-  `voicebypass-installer`'s README for player-facing details.
+- The current standalone launch script no longer checks for updates, and the
+  source installer rejects the legacy update command. Older distributed
+  packages still contain the original updater and are not changed by a build.
 
 This is still an experimental project. It has been tested locally, but it has
 not yet completed a broad public multiplayer test.
@@ -74,24 +71,78 @@ restart the relay and all clients.
 
 ## Building
 
-Use an x64 Visual Studio developer command prompt on Windows.
-
-Build the main workspace:
-
-```powershell
-msbuild voicebypass.sln /p:Configuration=Release /p:Platform=x64
-```
-
-The relay and SDK test targets are also configured through CMake in
-`stub_sdk/CMakeLists.txt`. The security tests can be run with:
+On Windows, install Visual Studio 2026 with the Desktop development with C++
+workload, the Windows SDK, and CMake. In an x64 developer PowerShell at the
+repository root, build the proxy DLL, client helper, installer, relay and ticket
+service:
 
 ```powershell
-ctest --test-dir stub_sdk/build-audio --output-on-failure
+cmake -S . -B build-source -A x64
+cmake --build build-source --config Release
+ctest --test-dir build-source -C Release --output-on-failure
 ```
 
-The exact CMake build directory may differ depending on the selected audio
-configuration. See `relay/README.txt` and `stub_sdk/README.txt` for individual
-build and test commands.
+Build the real-audio replacement SDK separately. CMake downloads Opus 1.5.2
+from Xiph and checks the archive hash; the first configure needs internet
+access.
+
+```powershell
+cmake -S stub_sdk -B build-sdk -A x64 `
+  -DSTUB_CONNECTOR_CREATE_SUCCESS=ON -DSTUB_LOGIN_SUCCESS=ON `
+  -DSTUB_GROUP_CREATE_SUCCESS=ON -DSTUB_SESSION_ADD_SUCCESS=ON `
+  -DSTUB_TRANSMIT_ALL_SUCCESS=ON -DSTUB_PARTICIPANT_ADDED_SUCCESS=ON `
+  -DSTUB_REAL_AUDIO=ON
+cmake --build build-sdk --config Release
+ctest --test-dir build-sdk -C Release --output-on-failure
+```
+
+The outputs are under `build-source\Release` and `build-sdk\Release`.
+These builds do not use a binary packer. They compile the binaries; they do not
+by themselves produce a usable installer package. The current installer still
+requires the separately signed package described in `ticket_service\README.txt`.
+The package builder uses CMake for the client executables as well as both DLLs;
+CMake must be on PATH, or its full path can be supplied with
+`-CMakeExecutable`. Publishing a trusted installer also requires the pinned
+publisher signing certificate and private key. See `relay\README.txt` and
+`stub_sdk\README.txt` for individual commands.
+
+To build the two-DLL ZIP for the community launcher integration, run:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\Build-ConvergencePayload.ps1
+```
+
+This produces `build-convergence-payload\Convergence.zip` and prints the
+SHA-256 hashes of the ZIP and both DLLs. The launcher accepts only the two
+root-level DLLs in this archive; additional entries are rejected. The script
+does not sign or publish a manifest; the launcher's signed-manifest integration
+must be completed before this ZIP can be installed through it. The signed offer
+must list approved original Vivox DLL SHA-256 hashes; an unknown original is
+rejected rather than replaced. A replacement DLL is not accepted as its own
+original, even if its hash is mistakenly included in that list. The launcher's
+Add-ons tab downloads the signed package, verifies its hash, and
+installs or restores it with a per-user opt-in; protected game installs
+request administrator approval only for the DLL swap, while the launcher and
+game remain unelevated. This install/restore flow, its signed-offer status
+check, and the voice-ticket renewal operation (guarded by account and
+sign-in session identity) are implemented in the launcher's codebase, but the
+addon is not yet reachable in a public release of the launcher: its signed,
+published update manifest does not list a `convergence` entry yet, so the
+Add-ons tab will not offer it until that manifest is updated and re-signed by
+the launcher's maintainers. A headless Windows worker tracks a directly
+spawned game and renews its ticket once installed.
+
+The rebuilt SDK reads `%LOCALAPPDATA%\UT4VoiceRelay\connection.ini`, containing
+`[Connection]`, `relay_host` and `relay_port`. The community launcher's voice
+enrollment code creates this file from inherited legacy relay overrides, or the
+deployed endpoint when those are absent. It preserves and validates an existing
+file. The standalone installer invokes its helper as the signed-in user to
+create the file with the same precedence. The standalone friends presence
+helper also uses this endpoint. Invalid values stop SDK initialization and
+presence queries. If no file exists, legacy environment overrides and then
+the SDK's loopback defaults are used. The standalone installer does not write
+persistent environment variables, but it still requires administrator access
+for its existing game-file installation and recovery path.
 
 ## What still needs to be done
 
@@ -113,9 +164,11 @@ build and test commands.
    and long-running sessions.
 
 4. **Further support hardening**
-   Automatic update delivery, credential renewal, and install/update
-   rollback are now implemented (see `voicebypass-installer` README). Still
-   needed: deeper diagnostics, recovery after relay failure, and a key
+   Credential renewal is implemented, and the community launcher's Add-ons
+   tab can install and restore the protected-folder DLL swap with admin
+   approval scoped to that step. Still needed: a signed, published launcher
+   manifest entry for Convergence so the Add-ons tab actually offers it to
+   players, deeper diagnostics, recovery after relay failure, and a key
    rotation procedure for `VIVOX_RELAY_KEY`.
 
 5. **Production decisions**

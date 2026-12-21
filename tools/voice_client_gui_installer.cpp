@@ -25,13 +25,6 @@
 
 namespace {
 
-// This project's own deployed ticket_service (Contabo VPS running
-// ticket_service.exe behind Caddy's automatic HTTPS, using the free sslip.io
-// wildcard-DNS service so a real certificate can be issued without owning a
-// domain). Update this and rebuild if the ticket service ever moves to a
-// different VPS/IP, same as RELAY_HOST in src\client_installer.cpp.
-constexpr const wchar_t* kDefaultTicketHost = L"45-66-136-15.sslip.io";
-
 constexpr int kAcceptCheck = 1002;
 constexpr int kInstallButton = 1003;
 constexpr int kCancelButton = 1004;
@@ -327,56 +320,32 @@ bool save_original_state(const std::wstring& live, const std::wstring& backup,
 	return false;
 }
 
-std::wstring current_user_sid() {
-	DWORD bytes = 0;
-	GetTokenInformation(g_interactive_user_token, TokenUser, nullptr, 0, &bytes);
-	if (bytes == 0) return {};
-	std::vector<BYTE> token_user(bytes);
-	if (!GetTokenInformation(g_interactive_user_token, TokenUser, token_user.data(), bytes, &bytes)) return {};
-	LPWSTR sid_text = nullptr;
-	if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(token_user.data())->User.Sid, &sid_text)) return {};
-	std::wstring sid(sid_text);
-	LocalFree(sid_text);
-	return sid;
-}
-
-bool read_user_environment(const wchar_t* name, std::wstring& value) {
-	std::wstring sid = current_user_sid();
-	if (sid.empty()) return false;
-	std::wstring key_path = sid + L"\\Environment";
-	HKEY key = nullptr;
-	if (RegOpenKeyExW(HKEY_USERS, key_path.c_str(), 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) return false;
-	DWORD type = 0;
-	DWORD bytes = 0;
-	LONG query = RegQueryValueExW(key, name, nullptr, &type, nullptr, &bytes);
-	RegCloseKey(key);
-	if (query != ERROR_SUCCESS || type != REG_SZ || bytes == 0) return false;
-	std::vector<wchar_t> buffer((bytes / sizeof(wchar_t)) + 1);
-	key = nullptr;
-	if (RegOpenKeyExW(HKEY_USERS, key_path.c_str(), 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) return false;
-	query = RegQueryValueExW(key, name, nullptr, &type,
-		reinterpret_cast<LPBYTE>(buffer.data()), &bytes);
-	RegCloseKey(key);
-	if (query != ERROR_SUCCESS) return false;
-	value.assign(buffer.data(), buffer.size());
-	if (!value.empty() && value.back() == L'\0') value.pop_back();
-	return true;
-}
-
-bool set_user_environment(const wchar_t* name, const std::wstring& value) {
-	std::wstring sid = current_user_sid();
-	if (sid.empty()) return false;
-	std::wstring key_path = sid + L"\\Environment";
-	HKEY key = nullptr;
-	if (RegOpenKeyExW(HKEY_USERS, key_path.c_str(), 0, KEY_SET_VALUE, &key) != ERROR_SUCCESS) return false;
-	LONG result = RegSetValueExW(key, name, 0, REG_SZ,
-		reinterpret_cast<const BYTE*>(value.c_str()),
-		static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t)));
-	RegCloseKey(key);
-	if (result != ERROR_SUCCESS) return false;
-	SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0,
-		reinterpret_cast<LPARAM>(L"Environment"), SMTO_ABORTIFHUNG, 5000, nullptr);
-	return true;
+bool initialize_relay_config(const std::wstring& helper, std::wstring& error) {
+	LPVOID environment = nullptr;
+	if (!CreateEnvironmentBlock(&environment, g_interactive_user_token, FALSE)) {
+		error = L"Windows could not create the signed-in user's configuration environment.";
+		return false;
+	}
+	std::wstring command = L"\"" + helper + L"\" --init-config";
+	std::vector<wchar_t> mutable_command(command.begin(), command.end());
+	mutable_command.push_back(L'\0');
+	STARTUPINFOW startup{sizeof(startup)};
+	PROCESS_INFORMATION process{};
+	const BOOL launched = CreateProcessWithTokenW(g_interactive_user_token, LOGON_WITH_PROFILE,
+		helper.c_str(), mutable_command.data(), CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+		environment, module_directory().c_str(), &startup, &process);
+	DestroyEnvironmentBlock(environment);
+	if (!launched) {
+		error = L"Windows could not start voice configuration as the signed-in user.";
+		return false;
+	}
+	CloseHandle(process.hThread);
+	DWORD code = 1;
+	const bool succeeded = WaitForSingleObject(process.hProcess, INFINITE) == WAIT_OBJECT_0 &&
+		GetExitCodeProcess(process.hProcess, &code) && code == 0;
+	CloseHandle(process.hProcess);
+	if (!succeeded) error = L"Voice configuration could not be created or is invalid. Check the existing connection.ini and any legacy relay environment settings.";
+	return succeeded;
 }
 
 void set_status(const wchar_t* text) {
@@ -394,21 +363,6 @@ void show_info(HWND owner, const wchar_t* text) {
 bool is_directory(const std::wstring& path) {
 	DWORD attributes = GetFileAttributesW(path.c_str());
 	return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-}
-
-bool is_nonempty_file(const std::wstring& path) {
-	WIN32_FILE_ATTRIBUTE_DATA attributes{};
-	if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attributes) ||
-		(attributes.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) return false;
-	ULARGE_INTEGER size{};
-	size.HighPart = attributes.nFileSizeHigh;
-	size.LowPart = attributes.nFileSizeLow;
-	return size.QuadPart > 0;
-}
-
-bool has_saved_voice_account() {
-	return is_nonempty_file(g_user_local_app_data + L"\\UT4VoiceClient\\username.bin") &&
-		is_nonempty_file(g_user_local_app_data + L"\\UT4VoiceClient\\password.bin");
 }
 
 std::vector<std::wstring> default_ut4_roots() {
@@ -657,8 +611,7 @@ bool is_game_running(std::wstring& error) {
 
 // Restores the game's original Vivox SDK and version.dll from the .original
 // backups made by install_game_files, then removes the voice client's own
-// files and desktop shortcuts. Used when a player declines a required update,
-// so the game returns to its unmodified, factory-shipped behavior.
+// files and desktop shortcuts.
 bool revert_client_installation(const std::wstring& root, std::wstring& error) {
 	if (!is_valid_ut4_root(root)) { error = L"The revert target is not a UT4 installation."; return false; }
 	std::wstring running_error;
@@ -739,94 +692,11 @@ bool revert_client_installation(const std::wstring& root, std::wstring& error) {
 
 void launch_account_setup(HWND window);
 
-bool apply_client_update(const std::wstring& root, const std::wstring& package, std::wstring& error,
-	bool check_running_process = true) {
-	client_update::Payload payload;
-	if (!is_valid_ut4_root(root) || !client_update::verify_package(package, error, &payload)) {
-		if (error.empty()) error = L"The update target is not a UT4 installation.";
-		return false;
-	}
-	std::wstring running_error;
-	if (check_running_process && is_game_running(running_error)) {
-		error = running_error.empty() ? L"Close UT4 before updating the voice client." : running_error;
-		return false;
-	}
-	const std::wstring directory = g_user_local_app_data + L"\\UT4VoiceClient";
-	if (!ensure_directory(directory)) { error = L"The installed client directory is unavailable."; return false; }
-	std::vector<std::pair<std::wstring, std::wstring>> files{
-		{L"version.dll", root + L"\\Engine\\Binaries\\Win64\\version.dll"},
-		{L"vivoxsdk_x64.dll", root + L"\\UnrealTournament\\Plugins\\NotForLicensees\\Vivox\\Binaries\\Win64\\vivoxsdk_x64.dll"},
-		{L"version.dll", directory + L"\\version.dll"},
-		{L"vivoxsdk_x64.dll", directory + L"\\vivoxsdk_x64.dll"},
-		{L"UT4VoiceClient-GUI-Installer.exe", directory + L"\\UT4VoiceClient-Uninstaller.exe"}};
-	for (const auto& name : {L"voice_login.exe", L"Start-UT4Voice.ps1", L"client-release.json", L"client-release.p7s"})
-		files.emplace_back(name, directory + L"\\" + name);
-	const std::wstring suffix = L".voice-update-" + std::to_wstring(GetCurrentProcessId());
-	std::vector<bool> existed;
-	bool staged = true;
-	for (const auto& file : files) {
-		bool exists = GetFileAttributesW(file.second.c_str()) != INVALID_FILE_ATTRIBUTES;
-		existed.push_back(exists);
-		if (exists && !CopyFileW(file.second.c_str(), (file.second + suffix + L".bak").c_str(), TRUE)) {
-			staged = false;
-			break;
-		}
-		HANDLE output = CreateFileW((file.second + suffix).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-		if (output == INVALID_HANDLE_VALUE) { staged = false; break; }
-		const auto& bytes = payload.at(file.first);
-		DWORD written = 0;
-		bool saved = WriteFile(output, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) && written == bytes.size();
-		CloseHandle(output);
-		if (!saved) { staged = false; break; }
-	}
-	bool updated = staged;
-	size_t applied = 0;
-	if (staged) {
-		for (const auto& file : files) {
-			if (!MoveFileExW((file.second + suffix).c_str(), file.second.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-				updated = false;
-				break;
-			}
-			++applied;
-		}
-	}
-	bool restored = true;
-	if (!updated) {
-		while (applied > 0) {
-			--applied;
-			const auto& destination = files[applied].second;
-			bool ok = existed[applied] ? MoveFileExW((destination + suffix + L".bak").c_str(),
-				destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE : DeleteFileW(destination.c_str()) != FALSE;
-			if (!ok) restored = false;
-		}
-		error = restored ? L"The update could not be installed. Close UT4 and retry; the previous installation was preserved." :
-			L"The update failed and could not be fully rolled back. Backup files remain beside the client files. Reinstall the client before playing.";
-	}
-	for (const auto& file : files) {
-		DeleteFileW((file.second + suffix).c_str());
-		if (restored) DeleteFileW((file.second + suffix + L".bak").c_str());
-	}
-	return updated;
-}
-
 void install(HWND window) {
 	if (SendMessageW(g_accept_check, BM_GETCHECK, 0, 0) != BST_CHECKED) {
 		show_error(window, L"Please read and agree to the disclaimer before installing.");
 		return;
 	}
-	std::wstring ticket_host = kDefaultTicketHost;
-	std::wstring ticket_port = L"443";
-	std::wstring relay_host = L"45.66.136.15";
-	std::wstring relay_port = L"52020";
-	std::wstring existing_ticket_host;
-	std::wstring existing_ticket_port;
-	std::wstring existing_relay_host;
-	std::wstring existing_relay_port;
-	if (read_user_environment(L"VIVOX_TICKET_HOST", existing_ticket_host) && !existing_ticket_host.empty()) ticket_host = existing_ticket_host;
-	if (read_user_environment(L"VIVOX_TICKET_PORT", existing_ticket_port) && !existing_ticket_port.empty()) ticket_port = existing_ticket_port;
-	if (read_user_environment(L"VIVOX_RELAY_HOST", existing_relay_host) && !existing_relay_host.empty()) relay_host = existing_relay_host;
-	if (read_user_environment(L"VIVOX_RELAY_PORT", existing_relay_port) && !existing_relay_port.empty()) relay_port = existing_relay_port;
-
 	std::wstring source = module_directory() + L"\\voice_login.exe";
 	if (GetFileAttributesW(source.c_str()) == INVALID_FILE_ATTRIBUTES) {
 		show_error(window, L"voice_login.exe is missing next to this installer. Extract the complete installer package and try again.");
@@ -835,6 +705,11 @@ void install(HWND window) {
 	std::wstring package_error;
 	if (!client_update::verify_package(module_directory(), package_error)) {
 		show_error(window, package_error.c_str());
+		return;
+	}
+	std::wstring config_error;
+	if (!initialize_relay_config(source, config_error)) {
+		show_error(window, config_error.c_str());
 		return;
 	}
 	if (!install_game_files(window)) return;
@@ -852,7 +727,7 @@ void install(HWND window) {
 	for (const auto& name : {L"Start-UT4Voice.ps1", L"client-release.json", L"client-release.p7s",
 		L"version.dll", L"vivoxsdk_x64.dll"}) {
 		if (!copy_file(module_directory() + L"\\" + name, g_install_dir + L"\\" + name)) {
-			show_error(window, L"Could not install the automatic updater and uninstaller files. Installation is incomplete.");
+			show_error(window, L"Could not install the client support files. Installation is incomplete.");
 			return;
 		}
 	}
@@ -864,15 +739,6 @@ void install(HWND window) {
 	if (!write_voice_ini_patch_script(g_install_dir + L"\\Ensure-Voice-Ini.ps1")) {
 		EnableWindow(g_install_button, TRUE);
 		show_error(window, L"Could not install the UT4 voice configuration update script.");
-		set_status(L"Installation incomplete.");
-		return;
-	}
-	if (!set_user_environment(L"VIVOX_TICKET_HOST", ticket_host) ||
-		!set_user_environment(L"VIVOX_TICKET_PORT", ticket_port) ||
-		!set_user_environment(L"VIVOX_RELAY_HOST", relay_host) ||
-		!set_user_environment(L"VIVOX_RELAY_PORT", relay_port)) {
-		EnableWindow(g_install_button, TRUE);
-		show_error(window, L"The helper was copied, but Windows would not save the automatic voice service settings for your user.");
 		set_status(L"Installation incomplete.");
 		return;
 	}
@@ -926,24 +792,6 @@ bool start_account_setup_process(HANDLE* process_handle, std::wstring& error) {
 	CloseHandle(process.hThread);
 	if (process_handle) *process_handle = process.hProcess;
 	else CloseHandle(process.hProcess);
-	return true;
-}
-
-bool run_account_setup_and_wait(std::wstring& error) {
-	HANDLE process = nullptr;
-	if (!start_account_setup_process(&process, error)) return false;
-	const DWORD wait_result = WaitForSingleObject(process, INFINITE);
-	DWORD exit_code = 1;
-	const bool completed = wait_result == WAIT_OBJECT_0 && GetExitCodeProcess(process, &exit_code);
-	CloseHandle(process);
-	if (!completed) {
-		error = L"Windows could not wait for voice account setup to complete.";
-		return false;
-	}
-	if (exit_code != 0 || !has_saved_voice_account()) {
-		error = L"The update was installed, but voice account setup was not completed. Use the 'UT4 Convergence Account Setup' desktop shortcut to try again.";
-		return false;
-	}
 	return true;
 }
 
@@ -1177,46 +1025,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
 
 	int argument_count = 0;
 	LPWSTR* arguments = CommandLineToArgvW(GetCommandLineW(), &argument_count);
-	if (arguments && argument_count == 3 && std::wstring(arguments[1]) == L"--update") {
-		const std::wstring root = arguments[2];
-		int result = 1;
-		const int choice = MessageBoxW(nullptr,
-			L"A new version of UT4 Community Convergence Launcher is available.\n\n"
-			L"Click OK to install the update now.\n\n"
-			L"Click Cancel to skip the update. UT4 will be restored to its factory settings, the launcher shortcuts will be removed, and a standard Unreal Tournament 4 desktop shortcut will remain.",
-			L"UT4 Community Convergence Launcher - Update Required", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON1);
-		if (choice == IDCANCEL) {
-			std::wstring revert_error;
-			if (revert_client_installation(root, revert_error)) {
-				result = 3;
-			} else {
-				show_error(nullptr, revert_error.c_str());
-			}
-		} else {
-			std::wstring error;
-			bool updated = apply_client_update(root, module_directory(), error);
-			result = updated ? 0 : 1;
-			if (!updated) {
-				show_error(nullptr, error.c_str());
-			} else {
-				std::wstring shortcut_error;
-				if (!create_client_shortcuts(root, shortcut_error)) {
-					show_error(nullptr, (L"The update was installed, but desktop shortcuts could not be updated. " + shortcut_error).c_str());
-					result = 1;
-				}
-				if (!has_saved_voice_account()) {
-					std::wstring setup_error;
-					if (!run_account_setup_and_wait(setup_error)) {
-						show_error(nullptr, setup_error.c_str());
-						result = 2;
-					}
-				}
-			}
-		}
+	if (arguments && argument_count > 1 && std::wstring(arguments[1]) == L"--update") {
 		LocalFree(arguments);
+		show_error(nullptr, L"Automatic updates are no longer supported. Use an official installer instead.");
 		CloseHandle(g_interactive_user_token);
 		CoUninitialize();
-		return result;
+		return 1;
 	}
 	if (arguments && argument_count == 3 && std::wstring(arguments[1]) == L"--revert") {
 		std::wstring error;
