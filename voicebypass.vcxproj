@@ -49,6 +49,7 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <None Include="src-tauri\src\convergence.rs" />
     <None Include="tools\Build-ConvergencePayload.ps1" />
     <None Include="tools\client_update_test.cpp" />
     <None Include="tools\Test-VoiceFriends.ps1" />
@@ -71,6 +72,7 @@
     <ClCompile Include="third_party\MinHook\src\buffer.c" />
     <ClCompile Include="third_party\MinHook\src\trampoline.c" />
     <ClCompile Include="third_party\MinHook\src\hde\hde64.c" />
+    <None Include="vite.config.ts" />
   </ItemGroup>
   <ItemGroup>
     <!-- Standalone executables are built separately, not linked into the proxy DLL. -->

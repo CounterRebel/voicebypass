@@ -28,6 +28,9 @@ struct Config {
 	std::string bind_address = "127.0.0.1";
 	unsigned short port = 8743;
 	std::uint64_t ticket_ttl_seconds = 6 * 60 * 60;
+	// The relay voice-ban list is also the Convergence ban authority. When
+	// configured, it blocks enrollment and is checked by active launcher workers.
+	std::string convergence_ban_list;
 	// The UT4 game client's own public OAuth client_id/secret (Basic-auth
 	// value), the same credentials already baked into every installed
 	// client and visible in UT4MasterServer's own wwwroot/login.htm -- not
@@ -85,6 +88,7 @@ inline bool load_config_from_environment(Config& config, std::string& error) {
 
 	std::string override_auth = env_string("UT4_CLIENT_BASIC_AUTH", "");
 	if (!override_auth.empty()) config.client_basic_auth = override_auth;
+	config.convergence_ban_list = env_string("CONVERGENCE_BAN_LIST", "");
 	return true;
 }
 

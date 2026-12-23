@@ -8,12 +8,21 @@ per-account relay ticket (relay/ticket.h) automatically, using the login
 session they already have in the UT4 client -- no separate password or key
 to type in, and no change whatsoever to UT4MasterServer.
 
-It exposes exactly one endpoint:
+It exposes two endpoints:
 
 	POST /enroll
 	Body: {"exchange_code":"<one-time code from the game's own login session>"}
 	Response: {"ticket":"<hex-encoded relay ticket>"}  (200)
 		   or {"error":"..."}                           (4xx/5xx)
+
+	POST /convergence-status
+	Body: {"ticket":"<signed relay ticket>"}
+	Response: {"banned":false}                          (200)
+		   or {"error":"convergence_banned"}            (403)
+
+The second endpoint grants no relay or game access. It only verifies the signed
+account identity and checks the same voice-bans.txt used by the relay, allowing
+the official Convergence launcher to remove a newly banned active session.
 
 How a ticket gets issued, end to end
 -------------------------------------
@@ -75,6 +84,9 @@ Run with these environment variables set:
 	TICKET_SERVICE_BIND_ADDRESS  optional. Default "127.0.0.1".
 	TICKET_SERVICE_PORT      optional. Default 8743.
 	TICKET_TTL_SECONDS       optional. Default 21600 (6 hours).
+	CONVERGENCE_BAN_LIST     optional path to the relay's voice-bans.txt. When
+							 set, banned accounts receive HTTP 403 from enrollment
+							 and status checks. Invalid/unreadable files fail closed.
 	UT4_CLIENT_BASIC_AUTH    optional override for the public client Basic
 							 auth header value documented above.
 
@@ -142,10 +154,11 @@ through the documented "-AUTH_LOGIN=unused -AUTH_PASSWORD=<code>
 initial login. A missing or invalid fresh game code stops the launch with an
 error; an optional game-only launch never reuses a stale code.
 
-The "UT4 Friends" desktop shortcut opens a separate window without starting
-UT4. When UT4 is started through the authenticated Voice Client launcher, the
-same normal (not always-on-top) companion window opens and closes when the game
-exits. It stays behind fullscreen UT4 so it does not cover the game; use Alt+Tab
+The "UT4 Convergence Friends" desktop shortcut opens the Convergence Friends
+List without starting UT4. This is a temporary friends list until master server
+updates are available again. When UT4 is started through the authenticated
+Voice Client launcher, the same normal (not always-on-top) companion window
+opens and closes when the game exits. It stays behind fullscreen UT4 so it does not cover the game; use Alt+Tab
 to view it. It uses the saved account to fetch accepted friends and incoming/outgoing
 requests from the default master server and resolve their display names. For
 accepted friends, it checks authenticated relay connections (including players

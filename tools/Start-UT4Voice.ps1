@@ -408,7 +408,7 @@ public class VoiceFriendsButton : Button {
 '@
 	}
 	$form = New-Object Windows.Forms.Form
-	$form.Text = 'UT4 Friends'; $form.ClientSize = New-Object Drawing.Size(620, 420)
+	$form.Text = 'Convergence Friends List'; $form.ClientSize = New-Object Drawing.Size(620, 420)
 	$form.StartPosition = 'CenterScreen'; $form.MinimumSize = New-Object Drawing.Size(480, 320)
 	if ($Overlay) {
 		$workArea = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
@@ -419,12 +419,13 @@ public class VoiceFriendsButton : Button {
 	$list.BackColor = [Drawing.Color]::FromArgb(20, 23, 28); $list.ForeColor = [Drawing.Color]::White
 	$null = $list.Columns.Add('Name', 220); $null = $list.Columns.Add('Relationship', 190); $null = $list.Columns.Add('Presence', 190)
 	$art = New-Object Windows.Forms.PictureBox; $art.Name = 'ArtworkImage'; $art.Visible = $false
-	$bottom = New-Object Windows.Forms.Panel; $bottom.Name = 'FriendsActions'; $bottom.Dock = 'Bottom'; $bottom.Height = 75; $bottom.BackColor = [Drawing.Color]::FromArgb(20, 23, 28)
+	$bottom = New-Object Windows.Forms.Panel; $bottom.Name = 'FriendsActions'; $bottom.Dock = 'Bottom'; $bottom.Height = 105; $bottom.BackColor = [Drawing.Color]::FromArgb(20, 23, 28)
 	$refresh = New-Object VoiceFriendsButton; $refresh.Text = 'Refresh'; $refresh.SetBounds(10, 7, 100, 28)
 	$join = New-Object VoiceFriendsButton; $join.Text = "Join Friend's Match"; $join.SetBounds(120, 7, 180, 28); $join.Enabled = $false
-	$label = New-Object Windows.Forms.Label; $label.SetBounds(10, 41, 590, 30); $label.Anchor = 'Left, Right, Top'; $label.ForeColor = [Drawing.Color]::White; $label.BackColor = [Drawing.Color]::Transparent; $label.Text = 'Presence information is not available.'
+	$label = New-Object Windows.Forms.Label; $label.Name = 'FriendsStatus'; $label.SetBounds(10, 41, 590, 25); $label.Anchor = 'Left, Right, Top'; $label.ForeColor = [Drawing.Color]::White; $label.BackColor = [Drawing.Color]::Transparent; $label.Text = 'Presence information is not available.'
+	$temporary = New-Object Windows.Forms.Label; $temporary.Name = 'TemporaryNotice'; $temporary.SetBounds(10, 70, 590, 30); $temporary.Anchor = 'Left, Right, Top'; $temporary.ForeColor = [Drawing.Color]::White; $temporary.BackColor = [Drawing.Color]::Transparent; $temporary.Text = 'Temporary friends list until master server updates are available again.'
 	$artStatus = New-Object Windows.Forms.Label; $artStatus.Name = 'ArtworkStatus'; $artStatus.SetBounds(390, 12, 210, 20); $artStatus.Anchor = 'Top, Right'; $artStatus.TextAlign = 'MiddleRight'; $artStatus.ForeColor = [Drawing.Color]::White; $artStatus.BackColor = [Drawing.Color]::Transparent; $artStatus.Text = 'Loading artwork...'
-	$bottom.Controls.Add($refresh); $bottom.Controls.Add($join); $bottom.Controls.Add($label); $bottom.Controls.Add($artStatus); $form.Controls.Add($list); $form.Controls.Add($bottom); $form.Controls.Add($art)
+	$bottom.Controls.Add($refresh); $bottom.Controls.Add($join); $bottom.Controls.Add($label); $bottom.Controls.Add($temporary); $bottom.Controls.Add($artStatus); $form.Controls.Add($list); $form.Controls.Add($bottom); $form.Controls.Add($art)
 	$art.Add_LoadCompleted({
 		if ($form.IsDisposed -or $form.Disposing) { return }
 		if ($_.Error -or $_.Cancelled) { $artStatus.Text = 'Artwork unavailable.' }
@@ -451,7 +452,7 @@ public class VoiceFriendsButton : Button {
 				return
 			}
 			if (-not $match.AllowJoinInProgress) {
-				$null = [Windows.Forms.MessageBox]::Show($form, 'This match does not allow joining after it has started.', 'UT4 Friends', 'OK', 'Information')
+				$null = [Windows.Forms.MessageBox]::Show($form, 'This match does not allow joining after it has started.', 'Convergence Friends List', 'OK', 'Information')
 				return
 			}
 			$username = Get-SavedFriendsCredential 'username'; $password = Get-SavedFriendsCredential 'password'
@@ -459,7 +460,7 @@ public class VoiceFriendsButton : Button {
 			Send-VoiceJoinCommand $match.Address $match.Port $friend.Id
 		} catch {
 			if ($_.Exception.Message -match 'HTTP 404') { $label.Text = "`"$($friend.Name)`" is not in a match." }
-			else { $null = [Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, 'UT4 Friends - Join Failed', 'OK', 'Error') }
+			else { $null = [Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, 'Convergence Friends List - Join Failed', 'OK', 'Error') }
 		} finally { $username = $null; $password = $null }
 	}
 	$list.Add_SelectedIndexChanged({
@@ -507,7 +508,7 @@ public class VoiceFriendsButton : Button {
 			else { $label.Text = '' }
 		} catch {
 			$label.Text = 'Could not load friends.'
-			if ($ShowErrors) { $null = [Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, 'UT4 Friends', 'OK', 'Error') }
+			if ($ShowErrors) { $null = [Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, 'Convergence Friends List', 'OK', 'Error') }
 		} finally { $username = $null; $password = $null; $refresh.Enabled = $true }
 	}
 	$timer = New-Object Windows.Forms.Timer; $timer.Interval = 30000

@@ -82,6 +82,7 @@ if ($Mode -eq 'tls') {
 	} else {
 		$env:TICKET_SERVICE_BIND_ADDRESS = '127.0.0.1'
 		$env:TICKET_SERVICE_PORT = '8743'
+		$env:CONVERGENCE_BAN_LIST = "$data\voice-bans.txt"
 		$process = Start-Process -FilePath "$root\ticket_service.exe" -RedirectStandardOutput "$data\ticket_service.log" -RedirectStandardError "$data\ticket_service-error.log" -NoNewWindow -Wait -PassThru
 	}
 }

@@ -18,7 +18,8 @@ namespace ticket_service {
 // supplied so tests can exercise it deterministically.
 inline bool enroll_account(MasterClient& client, const voice_relay::secure::Key& ticket_key,
 	const std::string& exchange_code, std::uint64_t ttl_seconds, std::uint64_t now,
-	std::vector<std::uint8_t>& encoded_ticket, std::string& error) {
+	std::vector<std::uint8_t>& encoded_ticket, std::string& error,
+	std::array<std::uint8_t, voice_relay::Ticket::account_id_size>* authenticated_account = nullptr) {
 	if (exchange_code.empty() || exchange_code.size() > 256) {
 		error = "exchange code is missing or implausibly long";
 		return false;
@@ -33,6 +34,7 @@ inline bool enroll_account(MasterClient& client, const voice_relay::secure::Key&
 		error = "master server returned an account id in an unexpected format";
 		return false;
 	}
+	if (authenticated_account) *authenticated_account = ticket.account_id;
 	if (ttl_seconds == 0 || now > UINT64_MAX - ttl_seconds) {
 		error = "invalid ticket lifetime";
 		return false;

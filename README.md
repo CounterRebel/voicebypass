@@ -1,12 +1,32 @@
-# UT4 Convergence Voice Addon
+# UT4 Convergence
 
-This repository contains the Convergence voice replacement addon for Unreal
-Tournament 4. It is linked to the [UT4 Community Launcher](https://github.com/CounterRebel/netcodeplus-launcher),
-which provides the optional Add-ons install, account-login, and launch
-integration; this repository is **not** the community launcher itself. It is
-not affiliated with or endorsed by Epic Games, Unreal Tournament, or Vivox.
-UT4 still loads the normal Vivox plugin interface, but the replacement SDK DLL
-routes voice through our own relay instead of the discontinued Vivox service.
+Convergence is an unofficial Unreal Tournament 4 community project for voice
+and related player features. It is linked to the separate [UT4 Community Launcher](https://github.com/CounterRebel/netcodeplus-launcher),
+not the launcher itself. Neither project is affiliated with or endorsed by Epic
+Games, Unreal Tournament, or Vivox.
+
+The Convergence SDK replaces the discontinued Vivox voice service with a
+community relay. It also provides an in-game speaking overlay and supports the
+standalone Convergence Friends List, with presence and joining friends' matches.
+This is a temporary friends list until master server updates are available again.
+The standalone client uses the community master server for account login; it
+does not replace the game's native friends panel.
+
+The launcher integration packages the voice SDK and speaking overlay DLLs. Its
+Add-ons page also includes an optional Convergence Friends List using the
+launcher's existing account, without the standalone client or its updater.
+Enable voice before enabling the list; turning voice off also turns the list off.
+The launcher opens the separate Convergence Friends List window after a voice
+launch. It shows accepted friends, requests, and advertised match presence;
+voice-only presence is not yet available through the launcher. Use Alt+Tab to
+reach the window while playing. The launcher must stay open for the window's
+session; when the launch setting is Close, it minimizes instead while friends
+are enabled. To join an advertised joinable friend, start UT4, select the
+friend, and choose Join Friend's Match. The launcher registers the join and
+sends the command to the selected game window; this does not guarantee entry.
+If the handoff fails or is interrupted, check the game before retrying.
+Other launcher features, such as its server browser, belong to the separate
+community launcher. The addon integration remains under development.
 
 ## Current status
 
@@ -39,6 +59,10 @@ several critical usability fixes:
 - The client now renews both the game login and the voice relay ticket on
   every launch, fixing a bug where voice chat silently stopped working once
   the relay ticket expired (roughly every 6 hours).
+- `voice-bans.txt` is also the Convergence ban authority. New Convergence
+  enrollment is refused, and active games owned by the official Convergence
+  launcher are closed after a signed-ticket status check; regular unmodified
+  UT4 is unaffected and the player is directed to restore the original DLLs.
 - The current standalone launch script no longer checks for updates, and the
   source installer rejects the legacy update command. Older distributed
   packages still contain the original updater and are not changed by a build.
@@ -121,18 +145,23 @@ does not sign or publish a manifest; the launcher's signed-manifest integration
 must be completed before this ZIP can be installed through it. The signed offer
 must list approved original Vivox DLL SHA-256 hashes; an unknown original is
 rejected rather than replaced. A replacement DLL is not accepted as its own
-original, even if its hash is mistakenly included in that list. The launcher's
-Add-ons tab downloads the signed package, verifies its hash, and
-installs or restores it with a per-user opt-in; protected game installs
-request administrator approval only for the DLL swap, while the launcher and
-game remain unelevated. This install/restore flow, its signed-offer status
-check, and the voice-ticket renewal operation (guarded by account and
-sign-in session identity) are implemented in the launcher's codebase, but the
-addon is not yet reachable in a public release of the launcher: its signed,
+original, even if its hash is mistakenly included in that list. The launcher
+working tree saves copies beside the replaced DLLs as `vivoxsdk_x64.dll.original`
+and, when an original exists, `version.dll.original`. It also keeps a managed
+backup and refuses to overwrite an existing `.original` file. Older installs
+retain their existing backup layout. The Add-ons integration is under
+development; it is not yet ready for players. Installation and restore for
+protected game folders still need a safe elevation path, and a local preview
+installation is not signed installation evidence.
+The signed-offer status check and voice-ticket renewal operation (guarded by
+account and sign-in session identity) are implemented in the launcher working
+tree, but the addon is not yet reachable in a public release: its signed,
 published update manifest does not list a `convergence` entry yet, so the
 Add-ons tab will not offer it until that manifest is updated and re-signed by
 the launcher's maintainers. A headless Windows worker tracks a directly
-spawned game and renews its ticket once installed.
+spawned game and renews its ticket once installed. Voice launches require a UT4
+sign-in in the community launcher; they do not invoke the separately installed
+standalone client or its legacy updater.
 
 The rebuilt SDK reads `%LOCALAPPDATA%\UT4VoiceRelay\connection.ini`, containing
 `[Connection]`, `relay_host` and `relay_port`. The community launcher's voice
@@ -166,12 +195,11 @@ for its existing game-file installation and recovery path.
    and long-running sessions.
 
 4. **Further support hardening**
-   Credential renewal is implemented, and the community launcher's Add-ons
-   tab can install and restore the protected-folder DLL swap with admin
-   approval scoped to that step. Still needed: a signed, published launcher
-   manifest entry for Convergence so the Add-ons tab actually offers it to
-   players, deeper diagnostics, recovery after relay failure, and a key
-   rotation procedure for `VIVOX_RELAY_KEY`.
+   Credential renewal is implemented. Still needed: safe protected-folder
+   install and restore, end-to-end testing, and a signed, published launcher
+   manifest entry for Convergence so the Add-ons tab can offer it to players.
+   Deeper diagnostics, recovery after relay failure, and a key rotation
+   procedure for `VIVOX_RELAY_KEY` are also needed.
 
 5. **Production decisions**
    Before public release, decide who operates the relay, how access is granted,

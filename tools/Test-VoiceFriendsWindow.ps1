@@ -42,7 +42,7 @@ function Test-UT4GameRunning { return $true }
 $timer = New-Object Windows.Forms.Timer
 $timer.Interval = 200
 $timer.Add_Tick({
- $window = @([Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq 'UT4 Friends' }) | Select-Object -First 1
+ $window = @([Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq 'Convergence Friends List' }) | Select-Object -First 1
  if (-not $window) { return }
  try {
   $script:ticks++
@@ -66,10 +66,12 @@ $timer.Add_Tick({
       $green.G -lt 240 -or $green.R -gt 10 -or $green.B -gt 10 -or
       $blue.B -lt 240 -or $blue.R -gt 10 -or $blue.G -gt 10 -or
       $white.R -lt 240 -or $white.G -lt 240 -or $white.B -lt 240) { throw 'The full image must cover the window without darkening or cropping.' }
-  $label = @($panel.Controls | Where-Object { $_ -is [Windows.Forms.Label] -and $_.Name -ne 'ArtworkStatus' }) | Select-Object -First 1
+  $label = $panel.Controls['FriendsStatus']
+  $notice = $panel.Controls['TemporaryNotice']
   $join = @($panel.Controls | Where-Object { $_ -is [Windows.Forms.Button] -and $_.Text -eq "Join Friend's Match" }) | Select-Object -First 1
   $refresh = @($panel.Controls | Where-Object { $_ -is [Windows.Forms.Button] -and $_.Text -eq 'Refresh' }) | Select-Object -First 1
-  if (-not $list -or $list.Items.Count -ne 2 -or -not $join -or -not $refresh) { throw 'Friends window controls are missing.' }
+  if (-not $list -or $list.Items.Count -ne 2 -or -not $join -or -not $refresh -or -not $label) { throw 'Friends window controls are missing.' }
+  if (-not $notice -or -not $notice.Visible -or $notice.Text -cne 'Temporary friends list until master server updates are available again.') { throw 'The temporary friends list notice is missing.' }
   if ($join -isnot [VoiceFriendsButton] -or $refresh -isnot [VoiceFriendsButton] -or -not $refresh.Enabled) { throw 'Action buttons are not styled or refresh is disabled.' }
   $buttonImage = New-Object Drawing.Bitmap($join.Width, $join.Height)
   try {
@@ -133,7 +135,7 @@ if (-not $observed) { throw "Friends window test failed: $failure" }
 $script:observed = $false; $script:failure = $null; $script:ticks = 0
 $timer = New-Object Windows.Forms.Timer; $timer.Interval = 200
 $timer.Add_Tick({
- $window = @([Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq 'UT4 Friends' }) | Select-Object -First 1
+ $window = @([Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq 'Convergence Friends List' }) | Select-Object -First 1
  if (-not $window) { return }
  try {
   $script:ticks++

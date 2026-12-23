@@ -58,12 +58,17 @@ int main() {
 	{
 		FakeMasterClient client;
 		std::vector<std::uint8_t> encoded;
+		std::array<std::uint8_t, voice_relay::Ticket::account_id_size> authenticated_account{};
 		std::string error;
-		check(enroll_account(client, key, "one-time-code", 3600, 1000, encoded, error) &&
-			encoded.size() == voice_relay::Ticket::encoded_size,
+		check(enroll_account(client, key, "one-time-code", 3600, 1000, encoded, error,
+			&authenticated_account) && encoded.size() == voice_relay::Ticket::encoded_size,
 			"a valid exchange code produces a correctly sized ticket");
 		check(client.last_exchange_code == "one-time-code", "the exact exchange code is forwarded to redemption");
 		check(client.last_access_token == "fake-access-token", "the redeemed access token is used to fetch the account id");
+		std::array<std::uint8_t, voice_relay::Ticket::account_id_size> expected_account{};
+		hex_decode(client.account_id_hex_out, expected_account.data(), expected_account.size());
+		check(authenticated_account == expected_account,
+			"the ban-check identity is the account authenticated by the master server");
 
 		std::array<std::uint8_t, voice_relay::Ticket::account_id_size> account_id{};
 		std::string verify_error;

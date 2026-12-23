@@ -1,6 +1,6 @@
 // Standalone ticket-issuing service.
 //
-// Exposes one endpoint, POST /enroll, body {"exchange_code":"..."}, which
+// Exposes POST /enroll plus a signed-ticket /convergence-status check. Enrollment
 // redeems the one-time exchange code against the unmodified UT4MasterServer,
 // learns the real account_id from it, and returns {"ticket":"<hex>"} signed
 // with VIVOX_TICKET_KEY (relay/ticket.h). It never asks for or sees a
@@ -19,6 +19,7 @@
 #include "enroll.h"
 #include "text_util.h"
 #include "winhttp_master_client.h"
+#include "../relay/ban_list.h"
 #include <windows.h>
 #include <chrono>
 #include <cstdio>
@@ -97,18 +98,77 @@ bool read_request(SOCKET client, std::string& method, std::string& path, std::st
 	return true;
 }
 
+bool convergence_banned(const ticket_service::Config& config, const voice_relay::AccountId& account,
+	bool& banned, std::string& error) {
+	banned = false;
+	if (config.convergence_ban_list.empty()) return true;
+	voice_relay::BanList bans;
+	if (!voice_relay::load_ban_list(config.convergence_ban_list, bans, error)) return false;
+	banned = bans.find(account) != bans.end();
+	return true;
+}
+
 void handle_connection(SOCKET client, ticket_service::Config config) {
 	DWORD timeout = io_timeout_ms;
 	setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
 	setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
 
 	std::string method, path, body;
-	if (!read_request(client, method, path, body) || method != "POST" || path != "/enroll") {
+	if (!read_request(client, method, path, body) || method != "POST") {
 		send_response(client, 404, "Not Found", ticket_service::json_object_single_field("error", "not found"));
 		closesocket(client);
 		return;
 	}
 
+	if (path == "/convergence-status") {
+		std::string ticket_hex;
+		if (!ticket_service::json_string_field(body, "ticket", ticket_hex)) {
+			send_response(client, 400, "Bad Request",
+				ticket_service::json_object_single_field("error", "missing ticket"));
+			closesocket(client);
+			return;
+		}
+		std::vector<std::uint8_t> encoded_ticket(voice_relay::Ticket::encoded_size);
+		if (!ticket_service::hex_decode(ticket_hex, encoded_ticket.data(), encoded_ticket.size())) {
+			send_response(client, 401, "Unauthorized",
+				ticket_service::json_object_single_field("error", "invalid ticket"));
+			closesocket(client);
+			return;
+		}
+		voice_relay::AccountId account{};
+		std::string error;
+		// This endpoint grants no game or relay access; it only authenticates the
+		// account identity for a ban lookup. Accept an expired but correctly signed
+		// ticket so the resident worker can keep checking after ticket renewal.
+		if (!voice_relay::verify_ticket(config.ticket_key, encoded_ticket, 0, account, error)) {
+			send_response(client, 401, "Unauthorized",
+				ticket_service::json_object_single_field("error", "invalid ticket"));
+			closesocket(client);
+			return;
+		}
+		bool banned = false;
+		if (!convergence_banned(config, account, banned, error)) {
+			std::fprintf(stderr, "ticket_service: convergence ban check failed: %s\n", error.c_str());
+			send_response(client, 503, "Service Unavailable",
+				ticket_service::json_object_single_field("error", "ban check unavailable"));
+			closesocket(client);
+			return;
+		}
+		if (banned) {
+			send_response(client, 403, "Forbidden",
+				ticket_service::json_object_single_field("error", "convergence_banned"));
+		} else {
+			send_response(client, 200, "OK", "{\"banned\":false}");
+		}
+		closesocket(client);
+		return;
+	}
+
+	if (path != "/enroll") {
+		send_response(client, 404, "Not Found", ticket_service::json_object_single_field("error", "not found"));
+		closesocket(client);
+		return;
+	}
 	std::string exchange_code;
 	if (!ticket_service::json_string_field(body, "exchange_code", exchange_code)) {
 		send_response(client, 400, "Bad Request",
@@ -119,11 +179,26 @@ void handle_connection(SOCKET client, ticket_service::Config config) {
 
 	ticket_service::WinHttpMasterClient master_client(config.master_server_host, config.client_basic_auth);
 	std::vector<std::uint8_t> encoded_ticket;
+	voice_relay::AccountId account{};
 	std::string error;
 	if (!ticket_service::enroll_account(master_client, config.ticket_key, exchange_code,
-			config.ticket_ttl_seconds, unix_time_now(), encoded_ticket, error)) {
+			config.ticket_ttl_seconds, unix_time_now(), encoded_ticket, error, &account)) {
 		std::fprintf(stderr, "ticket_service: enrollment failed: %s\n", error.c_str());
 		send_response(client, 401, "Unauthorized", ticket_service::json_object_single_field("error", "enrollment failed"));
+		closesocket(client);
+		return;
+	}
+	bool banned = false;
+	if (!convergence_banned(config, account, banned, error)) {
+		std::fprintf(stderr, "ticket_service: convergence ban check failed: %s\n", error.c_str());
+		send_response(client, 503, "Service Unavailable",
+			ticket_service::json_object_single_field("error", "ban check unavailable"));
+		closesocket(client);
+		return;
+	}
+	if (banned) {
+		send_response(client, 403, "Forbidden",
+			ticket_service::json_object_single_field("error", "convergence_banned"));
 		closesocket(client);
 		return;
 	}
