@@ -54,8 +54,8 @@ several critical usability fixes:
 - The security unit tests and socket integration tests pass.
 - Separate player and relay-host packages are available under
   `session-state/files/`.
-- A relay host with a directly reachable TCP port is live and has been
-  verified reachable for client testing.
+- A relay host with a directly reachable TCP port is live, operated by the
+  project author, and has been verified reachable for client testing.
 - The client now renews both the game login and the voice relay ticket on
   every launch, fixing a bug where voice chat silently stopped working once
   the relay ticket expired (roughly every 6 hours).
@@ -222,9 +222,10 @@ for its existing game-file installation and recovery path.
    procedure for `VIVOX_RELAY_KEY` are also needed.
 
 5. **Production decisions**
-   The source itself is now openly licensed (see [License](#license)); what
-   remains before public release is deciding who operates the relay, how
-   access to it is granted, how abuse is handled, and what the relay logs.
+   The source itself is now openly licensed (see [License](#license)), and the
+   project author already operates the relay used for testing. What remains
+   before public release is deciding how access to it is granted, how abuse
+   is handled, and what the relay logs.
 
 ## License
 
