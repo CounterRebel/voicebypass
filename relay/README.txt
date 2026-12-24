@@ -37,12 +37,17 @@ Authenticated account presence is queryable without joining a room. Legacy
 servers require reauthentication after leaving a room. Valid audio and
 team-color updates have no reply. Audio produces one type-0x81 delivery per eligible
 member, containing an 8-byte big-endian sender ID followed by the unchanged
-audio bytes. Versioned VBV1 audio also carries the sender's current team color.
-Yellow is free-for-all and reaches every member of the match room. Red/blue
-voice reaches only recipients that explicitly published the same color;
-unknown team state fails closed so unresolved replication cannot leak voice to
-an opponent. Packet metadata refreshes the sender's color for mid-match team
-switches without changing relay channels. Type 0x82 contains exactly the
+audio bytes. Versioned VBV1 audio also carries the sender's declared team color.
+Yellow reaches every member of the room; red/blue reaches recipients declaring
+the same color, and unknown declarations are filtered. These are cooperative
+routing hints, not access control: clients choose their own room and color,
+can impersonate another team or claim yellow, and unversioned audio is not
+team-filtered. Account tickets verify identity, not current match, team, or
+mode. Do not rely on this relay for team voice confidentiality. A secure fix
+requires an authoritative game-server source binding authenticated accounts to
+current match, mode, and team, including changes and disconnects. No such
+source is connected to this relay. Packet metadata refreshes the sender's
+color for mid-match team switches. Type 0x82 contains exactly the
 8-byte big-endian ID of a sender who
 left, changed channels, or disconnected; it is sent to the other members of
 their former channel after previously queued audio. A same-channel join or

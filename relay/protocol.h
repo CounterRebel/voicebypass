@@ -182,11 +182,9 @@ public:
 			if (versioned) colors_[client] = senderColor;
 			for (ClientId recipient : route.recipients) {
 				if (versioned) {
-					// Yellow is free-for-all and reaches everyone in the match room.
-					// Team voice is fail-closed: a red/blue sender reaches only a
-					// recipient that has explicitly published the same team. Unknown
-					// state never leaks team audio to an opponent while replication is
-					// still resolving the recipient's team.
+					// Colors and room membership are client claims, not authorization.
+					// This filters unknown/mismatching claims for cooperating clients;
+					// yellow and unversioned audio are not team-filtered.
 					if (senderColor == color_unknown) continue;
 					if (senderColor == 1 || senderColor == 2) {
 						auto recipientColor = colors_.find(recipient);

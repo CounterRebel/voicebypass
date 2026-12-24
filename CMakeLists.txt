@@ -4,7 +4,7 @@ project(voicebypass CXX C)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_library(voicebypass SHARED
-    src/core.cpp src/hooks.cpp src/d3d_overlay.cpp src/proxy.cpp
+    src/core.cpp src/d3d_overlay.cpp src/proxy.cpp
     third_party/MinHook/src/hook.c
     third_party/MinHook/src/buffer.c
     third_party/MinHook/src/trampoline.c
@@ -28,8 +28,13 @@ add_executable(relay_server relay/server.cpp)
 add_executable(ticket_service ticket_service/main.cpp)
 
 enable_testing()
+add_test(NAME proxy_no_probe_test COMMAND ${CMAKE_COMMAND}
+    "-DPROXY_FILE=$<TARGET_FILE:voicebypass>" "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_proxy_no_probe.cmake")
 add_executable(local_team_state_test src/local_team_state_test.cpp)
 add_test(NAME local_team_state_test COMMAND local_team_state_test)
+add_executable(relay_protocol_test relay/protocol_test.cpp)
+add_test(NAME relay_protocol_test COMMAND relay_protocol_test)
 add_executable(voice_login_test tools/voice_login_test.cpp)
 target_link_libraries(voice_login_test PRIVATE ws2_32 winhttp crypt32 bcrypt)
 add_test(NAME voice_login_test COMMAND voice_login_test)
