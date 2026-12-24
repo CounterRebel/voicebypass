@@ -227,9 +227,9 @@ for its existing game-file installation and recovery path.
    need to be embedded in the master-server web application.
 
 3. **Further network-condition testing**
-   The multi-player test above covered real-internet connections and the
-   firewall configuration has been fixed; still untested: a wider variety of
-   NAT setups, reconnect-after-drop behavior, key failures, mid-session
+   The multi-player test above covered real-internet connections, the firewall
+   configuration was fixed, and reconnect-after-drop behavior was tested;
+   still untested: a wider variety of NAT setups, key failures, mid-session
    channel changes, device selection, and long-running sessions.
 
 4. **Further support hardening**
