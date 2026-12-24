@@ -1,3 +1,40 @@
+Per-launch credential contract (real-audio SDK)
+===============================================
+The launcher can opt in using inherited process environment variables; no
+credentials are passed on the command line or in the environment. If both
+NCP_CONVERGENCE_MODE and NCP_CONVERGENCE_SESSION_FILE are absent, standalone
+behavior remains unchanged, including its legacy cached ticket/key renewal.
+MODE=disabled suppresses the relay and audio regardless of a stale file path
+or legacy credentials. MODE=session requires SESSION_FILE to be a nonempty
+absolute Unicode Windows path. A path without a mode, unknown mode, missing,
+unreadable, corrupt, invalid or expired file disables voice with no legacy
+fallback. SDK initialization still succeeds for these disabled/invalid modes.
+Use the full variable names NCP_CONVERGENCE_MODE and
+NCP_CONVERGENCE_SESSION_FILE (MODE and SESSION_FILE above are shorthand).
+
+The file contains a single CurrentUser-scoped Windows DPAPI blob, with no
+optional entropy. Decrypted plaintext is exactly 98 bytes: ASCII NCPVOICE
+(8), format version 01 (1), encoded relay ticket (57: existing version,
+account ID, big-endian expiry and signature), transport key (32). The SDK
+checks structure and expiry; the relay verifies the ticket signature. The
+launcher must publish the complete protected blob atomically to a unique
+per-game file, using suitable user-only access controls. Same-user processes
+are within DPAPI's trust boundary; this is not protection from malicious code
+running as the same Windows account. The SDK reads once on the first credential check per DLL load (normally the
+first real-audio SDK initialization, or an earlier test-only relay-connect
+call), including across uninitialize/reinitialize, and retains that exact pair
+for every reconnect. File changes are not picked
+up until a DLL unload/reload or a new process. It never deletes the file.
+The launcher must retain it through game exit, including delayed initialization
+and possible DLL reload, and clean orphaned files only after expiry and after
+confirming no live game can use them. Ticket expiry closes the active session
+and prevents reconnect; renewal requires a new game process. Isolated mode
+requires relay account authentication and rejects legacy unauthenticated relays.
+This contract does not authenticate team or match membership. A launcher must
+recognize a compatible DLL using an independently authenticated approved
+release identity, not merely the environment or an untrusted capability claim.
+Previously released DLLs must not be assumed to implement this contract.
+
 Isolated Vivox SDK export stub
 ==============================
 

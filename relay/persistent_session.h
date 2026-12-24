@@ -29,8 +29,22 @@ public:
 		return true;
 	}
 
+	bool start(const std::string& host, std::uint16_t port, const std::vector<std::uint8_t>& ticket,
+		const secure::Key& key, std::uint64_t now, std::string& error) {
+		if (ticket.size() != Ticket::encoded_size || ticket[0] != Ticket::version ||
+			detail::read_be64(ticket.data() + 1 + Ticket::account_id_size) <= unix_time_now()) {
+			error = "invalid or expired session ticket"; return false;
+		}
+		if (!start(host, port, ticket, now, error)) return false;
+		key_ = key;
+		isolated_ = true;
+		return true;
+	}
+
 	void stop() {
 		session_.close();
+		SecureZeroMemory(key_.data(), key_.size());
+		isolated_ = false;
 		if (!ticket_.empty()) SecureZeroMemory(ticket_.data(), ticket_.size());
 		ticket_.clear();
 		desired_room_.clear();
@@ -48,6 +62,7 @@ public:
 	}
 
 	bool update_ticket(const std::vector<std::uint8_t>& ticket, std::string& error) {
+		if (isolated_) { error = "session credentials cannot be replaced"; return false; }
 		if (state_ != State::backoff) { error = "ticket can only be updated while reconnecting"; return false; }
 		if (ticket_.size() != Ticket::encoded_size || ticket.size() != Ticket::encoded_size ||
 			ticket_[0] != Ticket::version || ticket[0] != Ticket::version) {
@@ -76,10 +91,16 @@ public:
 	bool tick(std::uint64_t now, long timeout_ms, std::vector<SessionEvent>& events, std::string& error) {
 		events.clear();
 		if (state_ == State::disconnected) { error = "persistent relay session is stopped"; return false; }
+		if (isolated_ && detail::read_be64(ticket_.data() + 1 + Ticket::account_id_size) <= unix_time_now()) {
+			error = "session ticket expired";
+			if (state_ != State::backoff) return retry(now, error);
+			return true;
+		}
 		if (state_ == State::backoff) {
 			if (now < retry_at_) return true;
 			session_.enable_key_rotation(use_key_rotation_);
-			if (!session_.connect(host_, port_, error)) return retry(now, error);
+			if (!(isolated_ ? session_.connect(host_, port_, key_, error) : session_.connect(host_, port_, error)))
+				return retry(now, error);
 			state_ = State::connecting;
 			deadline_ = now + operation_timeout_ms;
 		}
@@ -94,7 +115,7 @@ public:
 		while ((result = session_.next_event(event, error)) == Session::EventResult::event) {
 			if (event.kind == SessionEvent::Kind::reply && event.command == protocol::auth_ticket) {
 				if (state_ != State::authenticating || (event.status != protocol::Status::ok &&
-					event.status != protocol::Status::unknown_command)) {
+					(isolated_ || event.status != protocol::Status::unknown_command))) {
 					error = "relay account authentication was rejected (status " + std::to_string(static_cast<unsigned>(event.status)) + ")";
 					return retry(now, error);
 				}
@@ -166,6 +187,8 @@ private:
 	std::string desired_room_;
 	std::uint16_t port_ = 0;
 	std::vector<std::uint8_t> ticket_;
+	secure::Key key_{};
+	bool isolated_ = false;
 	std::uint64_t deadline_ = 0;
 	std::uint64_t heartbeat_deadline_ = 0;
 	std::uint64_t membership_deadline_ = 0;

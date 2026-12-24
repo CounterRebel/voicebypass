@@ -17,6 +17,7 @@
 #include <mmdeviceapi.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include "relay_bridge.h"
+#include "launch_credentials.h"
 #if STUB_REAL_AUDIO
 #include "audio_bridge.h"
 #include "connection_config.h"
@@ -1714,7 +1715,18 @@ int vx_initialize3(const void* config, std::size_t size) {
 #if STUB_REAL_AUDIO
 	stub_sdk::ConnectionConfig relay_config;
 	std::string relay_error;
-	if (!resolveRelayConfig(relay_config, relay_error)) {
+	const auto& launch_credentials = stub_sdk::process_launch_credentials();
+	// Stop the worker before the function-local credential snapshot is destroyed
+	// during DLL teardown, even if the host omitted vx_uninitialize.
+	struct StopAudioBeforeCredentials {
+		~StopAudioBeforeCredentials() { g_audio_bridge.stop(); }
+	};
+	static StopAudioBeforeCredentials stopAudioBeforeCredentials;
+	const bool relay_enabled = launch_credentials.mode == stub_sdk::LaunchCredentials::Mode::legacy ||
+		launch_credentials.mode == stub_sdk::LaunchCredentials::Mode::session;
+	if (launch_credentials.mode == stub_sdk::LaunchCredentials::Mode::invalid)
+		stubTracef("voice disabled: %s", launch_credentials.error.c_str());
+	if (relay_enabled && !resolveRelayConfig(relay_config, relay_error)) {
 		OutputDebugStringA(("voice configuration error: " + relay_error + "\n").c_str());
 		stubTracef("voice configuration error: %s", relay_error.c_str());
 		return 0x3F0;
@@ -1740,7 +1752,7 @@ int vx_initialize3(const void* config, std::size_t size) {
 		static_cast<unsigned long long>(g_generation));
 	guard.unlock();
 #if STUB_REAL_AUDIO
-	g_audio_bridge.start_tracking(relay_config.host, relay_config.port);
+	if (relay_enabled) g_audio_bridge.start_tracking(relay_config.host, relay_config.port);
 #endif
 	return 0;
 }
@@ -1828,7 +1840,13 @@ int vx_stub_pending_notifications() {
 	return static_cast<int>(g_callbacks_in_flight);
 }
 
-int vx_stub_relay_connect(unsigned short port) { return g_relay.connect(port, g_relay_error) ? 0 : -1; }
+int vx_stub_relay_connect(unsigned short port) {
+	if (stub_sdk::process_launch_credentials().mode != stub_sdk::LaunchCredentials::Mode::legacy) {
+		g_relay_error = "test relay is unavailable in launch credential modes";
+		return -1;
+	}
+	return g_relay.connect(port, g_relay_error) ? 0 : -1;
+}
 int vx_stub_relay_join(const char* channel) { return g_relay.join(channel, g_relay_error) ? 0 : -1; }
 int vx_stub_relay_leave() { return g_relay.leave(g_relay_error) ? 0 : -1; }
 int vx_stub_relay_send_audio(const unsigned char* data, unsigned int size) {

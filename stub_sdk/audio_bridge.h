@@ -19,6 +19,7 @@
 #include "..\audio\receiver.h"
 #include "..\relay\persistent_session.h"
 #include "..\relay\ticket_store.h"
+#include "launch_credentials.h"
 
 #include <algorithm>
 #include <atomic>
@@ -68,6 +69,8 @@ public:
 
 	void start(const std::string& channel, const std::string& host, std::uint16_t port) {
 		stop();
+		const auto mode = process_launch_credentials().mode;
+		if (mode == LaunchCredentials::Mode::disabled || mode == LaunchCredentials::Mode::invalid) return;
 		if (channel.empty() || host.empty() || port == 0) return;
 		channel_ = channel;
 		tracking_room_ = false;
@@ -81,6 +84,8 @@ public:
 
 	void start_tracking(const std::string& host, std::uint16_t port) {
 		stop();
+		const auto mode = process_launch_credentials().mode;
+		if (mode == LaunchCredentials::Mode::disabled || mode == LaunchCredentials::Mode::invalid) return;
 		if (host.empty() || port == 0 || !room_hook) {
 			if (log_hook) log_hook("audio-bridge: FAILED: match-room tracking configuration invalid");
 			return;
@@ -182,6 +187,7 @@ private:
 
 	void run() {
 		std::string error;
+		const auto& credentials = process_launch_credentials();
 		voice_relay::PersistentSession relay;
 		voice_relay::Session& session = relay.session();
 		std::vector<voice_relay::SessionEvent> events;
@@ -225,14 +231,18 @@ private:
 			if (relay.state() == voice_relay::PersistentSession::State::disconnected) {
 				if (now < nextTicketAttempt) { Sleep(50); continue; }
 				std::vector<std::uint8_t> ticket;
-				if (!voice_relay::TicketStore::load(ticket, error) || !relay.start(host_, port_, ticket, now, error)) {
+				const bool started = credentials.mode == LaunchCredentials::Mode::session ?
+					relay.start(host_, port_, credentials.ticket, credentials.key, now, error) :
+					(voice_relay::TicketStore::load(ticket, error) && relay.start(host_, port_, ticket, now, error));
+				if (!started) {
 					if (log_hook) log_hook(("relay: ticket setup failed: " + error).c_str());
 					nextTicketAttempt = now + 5000;
 					continue;
 				}
 				SecureZeroMemory(ticket.data(), ticket.size());
 			}
-			if (relay.state() == voice_relay::PersistentSession::State::backoff && now >= nextTicketReload) {
+			if (credentials.mode == LaunchCredentials::Mode::legacy &&
+				relay.state() == voice_relay::PersistentSession::State::backoff && now >= nextTicketReload) {
 				std::vector<std::uint8_t> ticket;
 				if (!voice_relay::TicketStore::load(ticket, error) || !relay.update_ticket(ticket, error)) {
 					if (log_hook) log_hook(("relay: ticket reload failed: " + error).c_str());
