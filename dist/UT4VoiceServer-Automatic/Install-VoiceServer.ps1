@@ -76,6 +76,10 @@ if ($Mode -eq 'tls') {
 } else {
 	$env:VIVOX_RELAY_KEY = ([IO.File]::ReadAllText("$data\relay-key.txt")).Trim()
 	$env:VIVOX_TICKET_KEY = ([IO.File]::ReadAllText("$data\ticket-key.txt")).Trim()
+	$relayKeyPrevious = Join-Path $data 'relay-key-previous.txt'
+	$ticketKeyPrevious = Join-Path $data 'ticket-key-previous.txt'
+	if (Test-Path -LiteralPath $relayKeyPrevious) { $env:VIVOX_RELAY_KEY_PREVIOUS = ([IO.File]::ReadAllText($relayKeyPrevious)).Trim() }
+	if (Test-Path -LiteralPath $ticketKeyPrevious) { $env:VIVOX_TICKET_KEY_PREVIOUS = ([IO.File]::ReadAllText($ticketKeyPrevious)).Trim() }
 	if ($Mode -eq 'relay') {
 		$env:VIVOX_BAN_LIST = "$data\voice-bans.txt"
 		$process = Start-Process -FilePath "$root\relay_server.exe" -ArgumentList @('52020','0.0.0.0') -RedirectStandardOutput "$data\relay.log" -RedirectStandardError "$data\relay-error.log" -NoNewWindow -Wait -PassThru
@@ -127,3 +131,4 @@ Write-Host 'Relay and ticket service installed; trusted HTTPS verified. No key e
 Write-Host "Endpoint: https://$hostName/enroll"
 Write-Host "Logs: $data"
 Write-Host 'Now test TCP 52020 from the gaming PC and use the UPDATED UT4VoiceClient-GUI package.'
+Write-Host 'Run Rotate-VoiceServerKeys.ps1 periodically (or after a suspected leak) to rotate the relay and ticket keys without downtime.'
