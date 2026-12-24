@@ -95,6 +95,21 @@ password and must not be committed to source control, posted publicly, or sent
 through an unsecured channel. If the key is exposed, generate a new one and
 restart the relay and all clients.
 
+### Access, abuse handling, and logging
+
+- **Access**: open to any UT4 account that completes enrollment (a valid game
+  login ticket); there is no separate allowlist or invite step.
+- **Abuse handling**: enforcement is at the relay operator's discretion via
+  `voice-bans.txt` (loaded by `relay/ban_list.h`). A banned account ID is
+  refused at enrollment, and an active Convergence session for an
+  already-connected banned account is closed after a signed-ticket status
+  check; unmodified UT4 is unaffected.
+- **Logging**: the relay writes a timestamped line per connect/disconnect
+  (connection id, the UT4 account id, and display name) to stdout and, for
+  the installed server, `C:\ProgramData\UT4VoiceRelay\relay.log`. It does not
+  log audio content. There is no automatic log rotation or retention policy;
+  the file is managed by whoever operates that relay instance.
+
 ## Building
 
 On Windows, install Visual Studio 2026 with the Desktop development with C++
@@ -222,10 +237,10 @@ for its existing game-file installation and recovery path.
    procedure for `VIVOX_RELAY_KEY` are also needed.
 
 5. **Production decisions**
-   The source itself is now openly licensed (see [License](#license)), and the
-   project author already operates the relay used for testing. What remains
-   before public release is deciding how access to it is granted, how abuse
-   is handled, and what the relay logs.
+   The source itself is now openly licensed (see [License](#license)), the
+   project author already operates the relay, and access/abuse/logging are
+   documented above. What remains is master-server/admin review (see item 2)
+   and the broader multiplayer testing in item 3.
 
 ## License
 
