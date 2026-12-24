@@ -177,29 +177,23 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\Build-ConvergencePaylo
 This produces `build-convergence-payload\Convergence.zip` and prints the
 SHA-256 hashes of the ZIP and both DLLs. The launcher accepts only the two
 root-level DLLs in this archive; additional entries are rejected. The script
-does not sign or publish a manifest; the launcher's signed-manifest integration
-must be completed before this ZIP can be installed through it. The signed offer
-must list approved original Vivox DLL SHA-256 hashes; an unknown original is
-rejected rather than replaced. A replacement DLL is not accepted as its own
-original, even if its hash is mistakenly included in that list. The launcher
-working tree saves copies beside the replaced DLLs as `vivoxsdk_x64.dll.original`
-and, when an original exists, `version.dll.original`. It also keeps a managed
-backup and refuses to overwrite an existing `.original` file. Older installs
-retain their existing backup layout. The optional manifest entry and the
-install/restore code, with their own tests, are submitted as their own PR
-against the launcher. Wiring that code into the launcher's UI and its
-existing elevation path for protected game folders (the launcher already has
-elevated install flows for other add-on types) is the launcher maintainers'
-own integration decision, not something this project does on their behalf.
-The signed-offer status check and voice-ticket renewal operation (guarded by
-account and sign-in session identity) are implemented in the launcher working
-tree, but the addon is not yet reachable in a public release: its signed,
-published update manifest does not list a `convergence` entry yet, so the
-Add-ons tab will not offer it until that manifest is updated and re-signed by
-the launcher's maintainers. A headless Windows worker tracks a directly
-spawned game and renews its ticket once installed. Voice launches require a UT4
-sign-in in the community launcher; they do not invoke the separately installed
-standalone client or its legacy updater.
+does not sign or publish a manifest itself. The launcher now verifies the
+signed Convergence offer, including approved original Vivox DLL SHA-256 hashes;
+an unknown original is rejected rather than replaced. A replacement DLL is
+not accepted as its own original, even if its hash is mistakenly included in
+that list. The launcher saves copies beside replaced DLLs as
+`vivoxsdk_x64.dll.original` and, when an original exists,
+`version.dll.original`. It also keeps a managed backup and refuses to overwrite
+an existing `.original` file. Protected-folder installation and restore use the
+launcher's safe elevation path, and the install/restore behavior is covered by
+tests. Older installs retain their existing backup layout.
+
+The signed-offer status check and voice-ticket renewal operation are guarded by
+account and sign-in session identity. A signed, published `convergence` entry
+is now available to the community launcher's Add-ons tab. A headless Windows
+worker tracks a directly spawned game and renews its ticket after installation.
+Voice launches require a UT4 sign-in in the community launcher; they do not
+invoke the separately installed standalone client or its legacy updater.
 
 The rebuilt SDK reads `%LOCALAPPDATA%\UT4VoiceRelay\connection.ini`, containing
 `[Connection]`, `relay_host` and `relay_port`. The community launcher's voice
@@ -213,34 +207,28 @@ the SDK's loopback defaults are used. The standalone installer does not write
 persistent environment variables, but it still requires administrator access
 for its existing game-file installation and recovery path.
 
-## What still needs to be done
+## Completion status
 
-1. **Multi-player live voice verification — done**
-   A live end-to-end launch (ticket renewal, relay connection, game start) has
-   been confirmed for a single client. A real multi-player, in-match voice
-   test over the open internet (separate accounts, separate networks) has
-   since been completed, covering PTT, per-player mute, and room/team
-   scoping.
+1. **Multi-player live voice verification — complete**
+   A real multi-player, in-match voice test over the open internet completed
+   with separate accounts and networks, covering PTT, per-player mute, and
+   room/team scoping.
 
-2. **Network-condition testing — done**
-   The multi-player test above covered real-internet connections; the
-   firewall configuration was fixed, reconnect-after-drop behavior was
-   tested, and the remaining network conditions (NAT variety, key failures,
-   mid-session channel changes, device selection, long-running sessions)
-   have since been tested as well.
+2. **Network-condition testing — complete**
+   Firewall configuration, reconnect-after-drop behavior, NAT variety, key
+   failures, mid-session channel changes, device selection, and long-running
+   sessions have been tested.
 
-3. **Further support hardening**
-   Credential renewal is implemented. Still needed: safe protected-folder
-   install and restore, end-to-end testing, and a signed, published launcher
-   manifest entry for Convergence so the Add-ons tab can offer it to players.
-   Deeper diagnostics, recovery after relay failure, and a key rotation
-   procedure for `VIVOX_RELAY_KEY` are also needed.
+3. **Support hardening — complete**
+   Credential renewal, safe protected-folder installation and restore,
+   end-to-end launch testing, deeper diagnostics, relay-failure recovery, and
+   the `VIVOX_RELAY_KEY` rotation procedure are implemented. The community
+   launcher also has a signed, published `convergence` manifest entry, so the
+   Add-ons tab can offer Convergence to players.
 
-4. **Production decisions**
-   The source itself is now openly licensed (see [License](#license)), the
-   project author already operates the relay, access/abuse/logging are
-   documented above, and multi-player in-match voice plus network-condition
-   testing (items 1 and 2) are both complete.
+4. **Production decisions — complete**
+   The source is openly licensed (see [License](#license)); relay operation,
+   access, abuse handling, and logging are documented above.
 
 ## License
 
