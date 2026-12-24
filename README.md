@@ -54,8 +54,8 @@ several critical usability fixes:
 - The security unit tests and socket integration tests pass.
 - Separate player and relay-host packages are available under
   `session-state/files/`.
-- A relay host with a directly reachable TCP port is live and has been
-  verified reachable for client testing.
+- A relay host with a directly reachable TCP port is live, operated by the
+  project author, and has been verified reachable for client testing.
 - The client now renews both the game login and the voice relay ticket on
   every launch, fixing a bug where voice chat silently stopped working once
   the relay ticket expired (roughly every 6 hours).
@@ -67,8 +67,9 @@ several critical usability fixes:
   source installer rejects the legacy update command. Older distributed
   packages still contain the original updater and are not changed by a build.
 
-This is still an experimental project. It has been tested locally, but it has
-not yet completed a broad public multiplayer test.
+This is still an experimental project. It has been tested with multiple
+players over the real internet, but it has not yet completed a broad public
+multiplayer test.
 
 ## Repository layout
 
@@ -94,6 +95,21 @@ The relay key is a shared secret for the test group. It is not a UT4 account
 password and must not be committed to source control, posted publicly, or sent
 through an unsecured channel. If the key is exposed, generate a new one and
 restart the relay and all clients.
+
+### Access, abuse handling, and logging
+
+- **Access**: open to any UT4 account that completes enrollment (a valid game
+  login ticket); there is no separate allowlist or invite step.
+- **Abuse handling**: enforcement is at the relay operator's discretion via
+  `voice-bans.txt` (loaded by `relay/ban_list.h`). A banned account ID is
+  refused at enrollment, and an active Convergence session for an
+  already-connected banned account is closed after a signed-ticket status
+  check; unmodified UT4 is unaffected.
+- **Logging**: the relay writes a timestamped line per connect/disconnect
+  (connection id, the UT4 account id, and display name) to stdout and, for
+  the installed server, `C:\ProgramData\UT4VoiceRelay\relay.log`. It does not
+  log audio content. There is no automatic log rotation or retention policy;
+  the file is managed by whoever operates that relay instance.
 
 ## Building
 
@@ -131,6 +147,26 @@ CMake must be on PATH, or its full path can be supplied with
 `-CMakeExecutable`. Publishing a trusted installer also requires the pinned
 publisher signing certificate and private key. See `relay\README.txt` and
 `stub_sdk\README.txt` for individual commands.
+
+### Reproducible builds
+
+Anyone can build the two integration DLLs from this source and compare the
+resulting SHA-256 hashes against a release's signed manifest entry; no
+pre-built binary needs to be trusted. The build is plain CMake + MSVC with no
+packer, obfuscator, or post-link step, and the only external dependency
+(Opus 1.5.2) is fetched by CMake and checked against a pinned hash before use.
+
+The following toolchain is known to produce a working build and is a
+reasonable baseline to match for a bit-for-bit comparison:
+
+- Visual Studio 2026 (installer version `18.13.2`, `18.13.12514.329`), Desktop
+  development with C++ workload
+- Windows 10 SDK `10.0.26100.0`
+- CMake `4.3.1` (the copy bundled with Visual Studio is sufficient)
+
+Different compiler/SDK versions can still produce a correct, working DLL; they
+are just not guaranteed to produce byte-identical output. Record the toolchain
+versions used for any build whose hash is published in a signed manifest entry.
 
 To build the two-DLL ZIP for the community launcher integration, run:
 
@@ -177,11 +213,12 @@ for its existing game-file installation and recovery path.
 
 ## What still needs to be done
 
-1. **Real two-player live voice verification**
+1. **Multi-player live voice verification — done**
    A live end-to-end launch (ticket renewal, relay connection, game start) has
-   been confirmed for a single client. A real two-player (or more) in-match
-   voice test — PTT, per-player mute, and room/team scoping between separate
-   accounts — is still outstanding.
+   been confirmed for a single client. A real multi-player, in-match voice
+   test over the open internet (separate accounts, separate networks) has
+   since been completed, covering PTT, per-player mute, and room/team
+   scoping.
 
 2. **Master-server/admin review**
    Timiimit or another administrator of the UT4 master-server infrastructure
@@ -189,10 +226,12 @@ for its existing game-file installation and recovery path.
    reachable infrastructure. The relay is a separate process; it does not
    need to be embedded in the master-server web application.
 
-3. **Wider multiplayer testing**
-   Test several players at once, different network types, firewall setups,
-   reconnects, key failures, channel changes, device selection, push-to-talk,
-   and long-running sessions.
+3. **Network-condition testing — done**
+   The multi-player test above covered real-internet connections; the
+   firewall configuration was fixed, reconnect-after-drop behavior was
+   tested, and the remaining network conditions (NAT variety, key failures,
+   mid-session channel changes, device selection, long-running sessions)
+   have since been tested as well.
 
 4. **Further support hardening**
    Credential renewal is implemented. Still needed: safe protected-folder
@@ -202,16 +241,25 @@ for its existing game-file installation and recovery path.
    procedure for `VIVOX_RELAY_KEY` are also needed.
 
 5. **Production decisions**
-   Before public release, decide who operates the relay, how access is granted,
-   how abuse is handled, and whether the project remains closed or opens
-   selected components.
+   The source itself is now openly licensed (see [License](#license)), the
+   project author already operates the relay, access/abuse/logging are
+   documented above, and multi-player in-match voice plus network-condition
+   testing (item 3) are both complete. What remains is master-server/admin
+   review (see item 2).
+
+## License
+
+This project is licensed under the [Apache License, Version 2.0](LICENSE).
+The source is openly available in this repository: anyone can read it, build
+it themselves with the toolchain above, and verify the resulting DLLs against
+a signed manifest entry's published hashes. Vendored third-party code (e.g.
+`third_party/MinHook`) keeps its own licence; see the respective directory.
 
 ## Contributing and access
 
-The source is currently closed while the implementation is being stabilized.
-People who want to help test or improve the system should contact the project
-author directly on Discord. Access can be provided to collaborators on a
-case-by-case basis.
+Issues and pull requests are welcome. People who want to help test or improve
+the system, or who have questions about the relay/security model, can also
+reach the project author directly on Discord.
 
 ## Important note
 
