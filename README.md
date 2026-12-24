@@ -233,13 +233,6 @@ for its existing game-file installation and recovery path.
    mid-session channel changes, device selection, long-running sessions)
    have since been tested as well.
 
-4. **Production decisions**
-   The source itself is now openly licensed (see [License](#license)), the
-   project author already operates the relay, access/abuse/logging are
-   documented above, and multi-player in-match voice plus network-condition
-   testing (item 3) are both complete. What remains is master-server/admin
-   review (see item 2).
-
 ## License
 
 This project is licensed under the [Apache License, Version 2.0](LICENSE).
