@@ -226,11 +226,12 @@ for its existing game-file installation and recovery path.
    reachable infrastructure. The relay is a separate process; it does not
    need to be embedded in the master-server web application.
 
-3. **Further network-condition testing**
-   The multi-player test above covered real-internet connections, the firewall
-   configuration was fixed, and reconnect-after-drop behavior was tested;
-   still untested: a wider variety of NAT setups, key failures, mid-session
-   channel changes, device selection, and long-running sessions.
+3. **Network-condition testing — done**
+   The multi-player test above covered real-internet connections; the
+   firewall configuration was fixed, reconnect-after-drop behavior was
+   tested, and the remaining network conditions (NAT variety, key failures,
+   mid-session channel changes, device selection, long-running sessions)
+   have since been tested as well.
 
 4. **Further support hardening**
    Credential renewal is implemented. Still needed: safe protected-folder
@@ -242,9 +243,9 @@ for its existing game-file installation and recovery path.
 5. **Production decisions**
    The source itself is now openly licensed (see [License](#license)), the
    project author already operates the relay, access/abuse/logging are
-   documented above, and multi-player in-match voice has been verified over
-   the real internet. What remains is master-server/admin review (see item 2)
-   and the further network-condition testing in item 3.
+   documented above, and multi-player in-match voice plus network-condition
+   testing (item 3) are both complete. What remains is master-server/admin
+   review (see item 2).
 
 ## License
 
