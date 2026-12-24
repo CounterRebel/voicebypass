@@ -185,10 +185,12 @@ original, even if its hash is mistakenly included in that list. The launcher
 working tree saves copies beside the replaced DLLs as `vivoxsdk_x64.dll.original`
 and, when an original exists, `version.dll.original`. It also keeps a managed
 backup and refuses to overwrite an existing `.original` file. Older installs
-retain their existing backup layout. The Add-ons integration is under
-development; it is not yet ready for players. Installation and restore for
-protected game folders still need a safe elevation path, and a local preview
-installation is not signed installation evidence.
+retain their existing backup layout. The optional manifest entry and the
+install/restore code, with their own tests, are submitted as their own PR
+against the launcher. Wiring that code into the launcher's UI and its
+existing elevation path for protected game folders (the launcher already has
+elevated install flows for other add-on types) is the launcher maintainers'
+own integration decision, not something this project does on their behalf.
 The signed-offer status check and voice-ticket renewal operation (guarded by
 account and sign-in session identity) are implemented in the launcher working
 tree, but the addon is not yet reachable in a public release: its signed,
@@ -220,32 +222,25 @@ for its existing game-file installation and recovery path.
    since been completed, covering PTT, per-player mute, and room/team
    scoping.
 
-2. **Master-server/admin review**
-   Timiimit or another administrator of the UT4 master-server infrastructure
-   needs to review the project and decide whether a relay can run on suitable
-   reachable infrastructure. The relay is a separate process; it does not
-   need to be embedded in the master-server web application.
-
-3. **Network-condition testing — done**
+2. **Network-condition testing — done**
    The multi-player test above covered real-internet connections; the
    firewall configuration was fixed, reconnect-after-drop behavior was
    tested, and the remaining network conditions (NAT variety, key failures,
    mid-session channel changes, device selection, long-running sessions)
    have since been tested as well.
 
-4. **Further support hardening**
+3. **Further support hardening**
    Credential renewal is implemented. Still needed: safe protected-folder
    install and restore, end-to-end testing, and a signed, published launcher
    manifest entry for Convergence so the Add-ons tab can offer it to players.
    Deeper diagnostics, recovery after relay failure, and a key rotation
    procedure for `VIVOX_RELAY_KEY` are also needed.
 
-5. **Production decisions**
+4. **Production decisions**
    The source itself is now openly licensed (see [License](#license)), the
    project author already operates the relay, access/abuse/logging are
    documented above, and multi-player in-match voice plus network-condition
-   testing (item 3) are both complete. What remains is master-server/admin
-   review (see item 2).
+   testing (items 1 and 2) are both complete.
 
 ## License
 
