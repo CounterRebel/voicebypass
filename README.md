@@ -67,8 +67,9 @@ several critical usability fixes:
   source installer rejects the legacy update command. Older distributed
   packages still contain the original updater and are not changed by a build.
 
-This is still an experimental project. It has been tested locally, but it has
-not yet completed a broad public multiplayer test.
+This is still an experimental project. It has been tested with multiple
+players over the real internet, but it has not yet completed a broad public
+multiplayer test.
 
 ## Repository layout
 
@@ -212,11 +213,12 @@ for its existing game-file installation and recovery path.
 
 ## What still needs to be done
 
-1. **Real two-player live voice verification**
+1. **Multi-player live voice verification — done**
    A live end-to-end launch (ticket renewal, relay connection, game start) has
-   been confirmed for a single client. A real two-player (or more) in-match
-   voice test — PTT, per-player mute, and room/team scoping between separate
-   accounts — is still outstanding.
+   been confirmed for a single client. A real multi-player, in-match voice
+   test over the open internet (separate accounts, separate networks) has
+   since been completed, covering PTT, per-player mute, and room/team
+   scoping.
 
 2. **Master-server/admin review**
    Timiimit or another administrator of the UT4 master-server infrastructure
@@ -224,10 +226,11 @@ for its existing game-file installation and recovery path.
    reachable infrastructure. The relay is a separate process; it does not
    need to be embedded in the master-server web application.
 
-3. **Wider multiplayer testing**
-   Test several players at once, different network types, firewall setups,
-   reconnects, key failures, channel changes, device selection, push-to-talk,
-   and long-running sessions.
+3. **Further network-condition testing**
+   The multi-player test above covered real-internet connections; still
+   untested: a wider variety of firewall/NAT setups, reconnect-after-drop
+   behavior, key failures, mid-session channel changes, device selection, and
+   long-running sessions.
 
 4. **Further support hardening**
    Credential renewal is implemented. Still needed: safe protected-folder
@@ -238,9 +241,10 @@ for its existing game-file installation and recovery path.
 
 5. **Production decisions**
    The source itself is now openly licensed (see [License](#license)), the
-   project author already operates the relay, and access/abuse/logging are
-   documented above. What remains is master-server/admin review (see item 2)
-   and the broader multiplayer testing in item 3.
+   project author already operates the relay, access/abuse/logging are
+   documented above, and multi-player in-match voice has been verified over
+   the real internet. What remains is master-server/admin review (see item 2)
+   and the further network-condition testing in item 3.
 
 ## License
 
